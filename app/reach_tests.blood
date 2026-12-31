@@ -1,0 +1,54 @@
+namespace masar
+
+// The two doors other programs use: the browser page and an AI app.
+
+fn told(mut d: Desk, line: str) -> J { read_json(d.answer(line)) catch { _ => J.Null } }
+
+fn asked(name: str, args: str) -> (str, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { use_tool(name, read_json(args) catch { _ => J.Null }, "Some AI") }
+
+test "the page draws a chart and runs it" {
+    let d = Desk.new()
+    let j = told(mut d, "{\"do\":\"restore\",\"now\":1000,\"lang\":\"en\"}")
+    assert j.text("lang") == "en"
+    assert j.get("chart") is .Some(_)
+    d.app.open(sketch("int x\nin x\nout x * 2"), "")
+    let _ = told(mut d, "{\"do\":\"name\",\"name\":\"run\"}")
+    for i in 0..20 { if d.app.playing { let _ = told(mut d, "{\"do\":\"tick\"}") } }
+    assert d.app.waiting()
+    let _ = told(mut d, "{\"do\":\"answer\",\"text\":\"21\",\"send\":true}")
+    for i in 0..20 { if d.app.playing { let _ = told(mut d, "{\"do\":\"tick\"}") } }
+    let last = d.answer("{\"do\":\"\"}")
+    if !last.contains("42") { dbg(last.clone()) }
+    assert last.contains("42")
+}
+
+test "the page survives nonsense" {
+    let d = Desk.new()
+    for line in ["", "{", "[]", "{\"do\":\"act\",\"i\":99999}", "{\"do\":\"type\",\"i\":99999,\"text\":\"x\"}", "{\"do\":\"extend\",\"id\":99999}", "{\"do\":\"reach\",\"id\":99999}", "{\"do\":\"carry\",\"id\":99999}", "{\"do\":\"drop\"}", "{\"do\":\"file\",\"name\":\"a.masar\",\"text\":\"no\"}", "{\"do\":\"file\",\"name\":\"a.fprg\",\"text\":\"<x\"}", "{\"do\":\"paste\",\"text\":\"hi\"}"] {
+        let j = told(mut d, line)
+        assert j is .Map(_)
+    }
+}
+
+test "an AI's set is tried before it's accepted" {
+    provide { std.sys.Host } {
+        let good = sample()
+        let (text, bad) = asked("check_set", "{\"set\":$good}")
+        if bad { dbg(text) }
+        assert !bad
+        let wrong = good.replace("\"output\":\"x * 2\"", "\"output\":\"x * \"")
+        let (why, refused) = asked("check_set", "{\"set\":$wrong}")
+        assert refused && why.contains("Not accepted")
+    }
+}
+
+test "an AI can run a chart, and is told what went wrong" {
+    provide { std.sys.Host } {
+        let (shown, bad) = asked("run_chart", "{\"chart\":[{\"declare\":\"x\",\"type\":\"integer\"},{\"input\":\"x\"},{\"output\":\"x + 1\"}],\"input\":[\"4\"]}")
+        assert !bad && shown.trim() == "5"
+        let (why, failed) = asked("run_chart", "{\"chart\":[{\"output\":\"y\"}]}")
+        assert failed && why.contains("y")
+        let (_, unknown) = asked("nothing", "{}")
+        assert unknown
+    }
+}

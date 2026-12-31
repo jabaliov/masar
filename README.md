@@ -4,7 +4,7 @@
 
 # Masar
 
-### Flowcharts that run, on your Mac.
+### Flowcharts that run.
 
 Draw your program as shapes. Run it and watch every step.<br>
 Then read the same program in seven real languages.
@@ -15,13 +15,13 @@ Then read the same program in seven real languages.
 [![Written in Blood](https://img.shields.io/badge/written%20in-Blood-b3122a)](https://github.com/anomalyco/blood)
 [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[**Download**](https://github.com/jabaliov/masar/releases/latest/download/Masar.zip) · [Install](#install) · [First chart](#your-first-chart) · [Features](#features) · [Credits](#credits)
+[**Try it in your browser**](https://jabaliov.github.io/masar/) · [**Download for Mac**](https://github.com/jabaliov/masar/releases/latest/download/Masar.zip) · [Install](#install) · [First chart](#your-first-chart) · [Features](#features) · [Credits](#credits)
 
 <img src="docs/images/hero.png" width="860" alt="Draw it, run it, read the code. The Masar window shows a flowchart that asks for a grade, with the shape that is running highlighted next to its line of Python">
 
 </div>
 
-Masar (Arabic for *path*) is for anyone learning to program, and anyone teaching it. You think about the logic first, and the semicolons later. It's free, works offline, and needs no account.
+Masar (Arabic for *path*) is for anyone learning to program, and anyone teaching it. You think about the logic first, and the semicolons later. It's free and needs no account. Use it [in your browser](https://jabaliov.github.io/masar/) on any computer, tablet or phone, or install the Mac app, which also works offline.
 
 ## Watch it run
 
@@ -29,7 +29,7 @@ Masar (Arabic for *path*) is for anyone learning to program, and anyone teaching
 
 ## Install
 
-You need a Mac with **Apple silicon** (M1 or later) and **macOS 15 or later**. There is no Windows, Linux or Intel version yet.
+The Mac app needs **Apple silicon** (M1 or later) and **macOS 15 or later**. On Windows, Linux, an Intel Mac or a phone, [open Masar in your browser](https://jabaliov.github.io/masar/). There is nothing to install.
 
 ### Quick way
 
@@ -104,6 +104,36 @@ Step forward, or step **back** to see what you missed. The Trace tab lists how e
 
 From the area of a rectangle to prime numbers. The hints get clearer one at a time, so you can still find the answer yourself.
 
+### Exams, and questions of your own
+
+<img src="docs/images/exam.png" width="860" alt="Question 4 of 6 in a timed exam. The chart has a bug to find: it checks whether a height is over 120, but 120 itself should pass">
+
+- **Five kinds of questions:** build a chart, fix a broken one, complete it, put it in order, or predict what it shows
+- **Practice** has hints and no clock. **Exams** can have a time limit, move to the next question by themselves, and show the result at the end
+- **Write your own** in Masar: open **Exercises**, then **New Set**. Masar runs your answer against your tests before it accepts a question
+- **Fewer shared answers:** numbers, the order of questions and the planted bug can change from student to student
+- **No server:** send a set to your students as a `.masar` file, and they send their result back the same way
+
+### Works with your AI app
+
+Ask any AI for questions about a topic, at a student's level. In **Exercises**, choose **Make with AI**, copy the request, and paste the answer back. Masar solves every question itself first, and refuses a set with a mistake in it.
+
+When a student is stuck, **I'm Stuck** copies the question, their chart and what goes wrong, and asks the AI to guide them without giving the answer. It's closed during exams.
+
+An app that supports [MCP](https://modelcontextprotocol.io) can do this by itself on your Mac. In Claude Code:
+
+```bash
+claude mcp add masar -- /Applications/Masar.app/Contents/MacOS/Masar --mcp
+```
+
+In other apps, add this to their MCP settings:
+
+```json
+{ "mcpServers": { "masar": { "command": "/Applications/Masar.app/Contents/MacOS/Masar", "args": ["--mcp"] } } }
+```
+
+The AI app can then read your progress and question sets, add sets, run charts, and save charts as new files. It can't open exams someone else made, or replace your chart files.
+
 ### One chart, seven languages
 
 <img src="docs/images/langs.png" width="860" alt="One loop shown in Python, JavaScript, Java, C#, C++, Swift and Blood">
@@ -140,7 +170,8 @@ masar --export samples/sort.fprg sort.pdf
 ## Good to know
 
 - **It's an early version.** If something looks wrong, [tell me](https://github.com/jabaliov/masar/issues).
-- **Privacy:** Masar has no accounts, ads or tracking. Your charts stay on your Mac. The only time it connects to the internet is to ask GitHub for the latest version number when it opens, and to download an update when you click for one. You can turn the automatic check off in **About**.
+- **Privacy:** Masar has no accounts, ads or tracking. Your charts, answers and progress stay on your device, in the browser too. An AI app sees them only if you connect it or paste them there. With each exercise and exam, Masar keeps a record of how the answers were reached, for the teacher. It leaves your device only when you send your result. The only time the Mac app connects to the internet is to ask GitHub for the latest version number when it opens, and to download an update when you click for one. You can turn the automatic check off in **About**.
+- **Exams run on the student's own device.** That suits classes and homework. It isn't protected enough for an exam that decides something important.
 - **Flowgorithm files:** all ten example charts published on flowgorithm.org open and run in Masar. I haven't yet tested opening Masar's files in Flowgorithm itself, so reports are welcome.
 
 ## Build it yourself

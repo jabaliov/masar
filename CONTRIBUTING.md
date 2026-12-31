@@ -29,6 +29,12 @@ Everything here is in `app/`.
 | `fprg.blood` | Opening and saving `.fprg` files |
 | `layout.blood`, `picture.blood` | Placing the shapes, and exporting PNG and PDF |
 | `app.blood`, `view.blood`, `ring.blood`, `sheets.blood`, `walk.blood`, `about.blood`, `look.blood`, `main.blood` | The window |
+| `pack.blood`, `notation.blood`, `json.blood` | The `.masar` format: question sets, charts and results |
+| `marker.blood`, `craft.blood` | Marking answers, changing numbers, planting bugs, and checking that a question works |
+| `sitting.blood` | Practice, exams and results |
+| `forms.blood`, `side.blood`, `draft.blood` | Panels and sheets shared by the Mac window and the browser, and the teacher's editor |
+| `prompt.blood`, `server.blood` | Working with AI: the requests to copy, and the MCP server |
+| `web.blood`, `../web/` | The browser version |
 | `tool.blood` | The Terminal commands |
 | `mac/` | Icon, app information, build script, and a small bridge to macOS |
 | `*_tests.blood` | Tests |

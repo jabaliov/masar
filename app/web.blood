@@ -65,7 +65,7 @@ pub fn Desk.answer(mut d: Desk, line: str) -> str {
         "letgo" => msg = .Some(.LetGo)
         "extend" => msg = .Some(.Extend(j.count("id")))
         "reach" => msg = .Some(.Reach(j.count("id")))
-        "tick" => if d.app.playing { msg = .Some(.Tick) }
+        "tick" => if d.app.playing && !d.app.waiting() { msg = .Some(.Tick) }
         "dismiss" => msg = .Some(.Dismiss)
         "away" => msg = .Some(.Away(j.yes("on")))
         "paste" => msg = .Some(.Pasted(j.text("text")))

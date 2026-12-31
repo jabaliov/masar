@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+- Masar runs in your browser too, on any computer, tablet or phone: https://jabaliov.github.io/masar/
+- Five kinds of questions: build a chart, fix it, complete it, put it in order, or predict what it shows
+- Exams with a time limit for the whole exam or for each question, extra time for students who need it, and results at the end
+- Teachers can write and edit question sets inside Masar, and share them as files
+- Make questions with any AI app by copying a request and pasting the answer. Masar runs every question before accepting it
+- Connect an AI app to Masar over MCP
+- “I’m Stuck” copies your question, your chart and what goes wrong, and asks the AI to guide you without giving the answer
+- Questions can change their numbers, order and planted bug from student to student
+- A new file type, `.masar`, for charts, question sets and results. `.fprg` files work as before
+- The examples are in English when the app is in English
+
 ## 0.4.0
 
 - Press a + and a ring of shapes opens around it

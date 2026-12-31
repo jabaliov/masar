@@ -559,7 +559,7 @@ priv fn App.go(mut a: App, then: Then) {
         .Example(i) => {
             let list = examples()
             if i < list.len() {
-                let p = load(std.bytes.of_str(list[i].file)) catch { e => { a.notice = e.message(a.lang); return } }
+                let p = load(std.bytes.of_str(list[i].text(a.lang))) catch { e => { a.notice = e.message(a.lang); return } }
                 p.title = if a.lang == .Arabic { list[i].title.clone() } else { list[i].english.clone() }
                 a.open(p, "")
             }

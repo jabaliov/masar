@@ -47,3 +47,13 @@ pub fn examples() -> Vec<Example> {
 "# },
     ]
 }
+
+/// The chart's file with its own texts in one language.
+pub fn Example.text(e: Example, lang: Speech) -> str {
+    if lang == .Arabic { return e.file.clone() }
+    let out = e.file.clone()
+    for (ar, en) in [("يحسب معدل خمس درجات ويطبع التقدير", "Averages five grades and shows the result"), ("أدخل الدرجة رقم ", "Enter grade number "), ("أدخل عدداً من 0 إلى 20", "Enter a number from 0 to 20"), ("المعدل: ", "Average: "), ("راسب", "Fail"), ("ناجح", "Pass")] {
+        out = out.replace(ar, en)
+    }
+    out
+}

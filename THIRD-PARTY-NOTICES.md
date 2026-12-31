@@ -4,7 +4,7 @@ Masar is released under the MIT License (see LICENSE). The app contains compiled
 
 ## Blood
 
-Masar is written in [Blood](https://github.com/anomalyco/blood) and includes its standard library and its `ui`, `ui.app`, `ui.tokens`, `ui.desktop` and `xml` packages, released under this license:
+Masar is written in [Blood](https://github.com/anomalyco/blood) and includes its standard library and its `ui`, `ui.app`, `ui.tokens`, `ui.desktop`, `xml` and `mcp` packages, released under this license:
 
 MIT License
 

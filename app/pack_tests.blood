@@ -263,6 +263,9 @@ test "a teacher writes a set from start to finish" {
 
 test "a chart survives as JSON" {
     for e in examples() {
+        // English charts hold no Arabic, apart from the title, which is replaced on opening.
+        let body = e.text(.English)
+        assert body.contains("Enter") == e.file.contains("أدخل") && !body.contains("أدخل") && !body.contains("ناجح")
         let p = load(std.bytes.of_str(e.file))?
         let doc = doc_from(chart_file(p))?
         let .Chart(q) = doc else { assert false; return }

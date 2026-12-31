@@ -2,7 +2,7 @@
 namespace masar
 
 /// Must match `package.blood` and `mac/Info.plist`; the build checks it.
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 
 /// Pages the app can open in the browser. The numbers are shared with `mac/bridge.m`.
 @derive(Copy, Eq, Show)

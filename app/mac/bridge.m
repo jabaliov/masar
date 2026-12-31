@@ -150,6 +150,8 @@ void masar_menus(int32_t arabic, const uint8_t *recent, size_t n) {
     }
     entry(file, T("أمثلة", "Examples"), @"examples", @"");
     entry(file, T("تمارين", "Exercises"), @"exercises", @"");
+    entry(file, T("مجموعة أسئلة جديدة", "New Question Set"), @"newset", @"");
+    entry(file, T("إنشاء أسئلة بالذكاء الاصطناعي…", "Make Questions with AI…"), @"make", @"");
     [file addItem:NSMenuItem.separatorItem];
     entry(file, T("حفظ", "Save"), @"save", @"s");
     entry(file, T("حفظ باسم…", "Save As…"), @"saveas", @"S");
