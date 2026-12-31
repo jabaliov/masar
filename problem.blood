@@ -1,0 +1,97 @@
+/// Everything that can go wrong in a learner's flowchart, worded for a learner.
+namespace masar
+
+@derive(Copy, Eq, Show)
+pub enum Speech { Arabic, English }
+
+@derive(Copy, Eq, Show)
+pub enum Fault {
+    Empty, BadChar, OpenText, BadNumber, Expected, Extra, BadName, Reserved
+    Undeclared, Twice, NotArray, IsArray, NeedArray, WrongType, BoolNeeded, NumberNeeded
+    NoFunction, ArgCount, NoValue, NoResult, BadSize
+    Unset, ZeroDivide, Overflow, OutOfRange, BadInput, TooDeep, BadMath, BadConvert, TooLong
+}
+
+@derive(Eq, Show)
+pub struct Problem { fault: Fault, a: str = "", b: str = "" }
+
+/// A problem pinned to the shape that caused it. `id` 0 means the function itself.
+pub struct Issue { func: u64, id: u64, why: Problem }
+
+pub fn Type.label(t: Type, lang: Speech) -> str {
+    match lang {
+        .Arabic => match t { .Integer => "عدد صحيح", .Real => "عدد عشري", .Text => "نص", .Bool => "منطقي" }
+        .English => match t { .Integer => "Integer", .Real => "Real", .Text => "String", .Bool => "Boolean" }
+    }
+}
+
+pub fn Problem.message(p: Problem, lang: Speech) -> str {
+    let a = p.a.clone()
+    let b = p.b.clone()
+    match lang {
+        .Arabic => match p.fault {
+            .Empty => "الشكل ناقص. اكتب قيمة هنا."
+            .BadChar => "الرمز «$a» غير مفهوم في التعبير."
+            .OpenText => "النص لم يُغلق. أضف علامة \" في آخره."
+            .BadNumber => "الرقم «$a» غير صحيح."
+            .Expected => "ناقص «$a» في التعبير."
+            .Extra => "«$a» زائد في التعبير."
+            .BadName => "«$a» لا يصلح اسماً. ابدأ بحرف، واستخدم الحروف والأرقام فقط."
+            .Reserved => "«$a» كلمة محجوزة. اختر اسماً آخر."
+            .Undeclared => if b.is_empty() { "المتغير «$a» غير معرّف. أضف شكل تعريف قبله." } else { "المتغير «$a» غير معرّف. هل تقصد «$b»؟" }
+            .Twice => "«$a» معرّف مرتين."
+            .NotArray => "«$a» ليس مصفوفة."
+            .IsArray => "«$a» مصفوفة. حدد العنصر، مثل $a[0]."
+            .NeedArray => "المطلوب هنا اسم مصفوفة."
+            .WrongType => "النوع لا يناسب: المطلوب $a والموجود $b."
+            .BoolNeeded => "الشرط لازم يكون صحيحاً أو خاطئاً، مثل x > 5."
+            .NumberNeeded => "العملية «$a» تحتاج أرقاماً. لدمج النصوص استخدم &."
+            .NoFunction => if b.is_empty() { "لا توجد دالة باسم «$a»." } else { "لا توجد دالة باسم «$a». هل تقصد «$b»؟" }
+            .ArgCount => "«$a» تحتاج $b من القيم."
+            .NoValue => "الدالة «$a» لا ترجع قيمة."
+            .NoResult => "حدد متغير الإرجاع للدالة «$a»."
+            .BadSize => "حجم المصفوفة لازم يكون من 1 إلى 100000."
+            .Unset => "«$a» ليست له قيمة بعد."
+            .ZeroDivide => "لا يمكن القسمة على صفر."
+            .Overflow => "الناتج أكبر من أن يُحفظ في عدد صحيح."
+            .OutOfRange => "الموضع $a خارج الحدود. المتاح من 0 إلى $b."
+            .BadInput => "«$a» لا يصلح. المطلوب $b."
+            .TooDeep => "الدوال تستدعي بعضها بلا توقف."
+            .BadMath => "العملية «$a» لا تصلح لهذه القيمة."
+            .BadConvert => "لا يمكن تحويل «$a» إلى $b."
+            .TooLong => "النص صار طويلاً جداً."
+        }
+        .English => match p.fault {
+            .Empty => "This shape is incomplete. Enter a value here."
+            .BadChar => "“$a” isn’t a symbol expressions understand."
+            .OpenText => "The text isn’t closed. Add \" at the end."
+            .BadNumber => "“$a” isn’t a valid number."
+            .Expected => "“$a” is missing from the expression."
+            .Extra => "“$a” doesn’t belong here."
+            .BadName => "“$a” can’t be a name. Start with a letter and use only letters and digits."
+            .Reserved => "“$a” is a reserved word. Choose another name."
+            .Undeclared => if b.is_empty() { "“$a” isn’t declared. Add a Declare shape before this one." } else { "“$a” isn’t declared. Did you mean “$b”?" }
+            .Twice => "“$a” is declared twice."
+            .NotArray => "“$a” isn’t an array."
+            .IsArray => "“$a” is an array. Choose an element, such as $a[0]."
+            .NeedArray => "An array name is needed here."
+            .WrongType => "The types don’t match: $a is needed, but this is $b."
+            .BoolNeeded => "A condition must be true or false, such as x > 5."
+            .NumberNeeded => "“$a” needs numbers. To join text, use &."
+            .NoFunction => if b.is_empty() { "There’s no function named “$a”." } else { "There’s no function named “$a”. Did you mean “$b”?" }
+            .ArgCount => "“$a” needs $b value(s)."
+            .NoValue => "The function “$a” doesn’t return a value."
+            .NoResult => "Choose a return variable for the function “$a”."
+            .BadSize => "An array size must be from 1 to 100000."
+            .Unset => "“$a” doesn’t have a value yet."
+            .ZeroDivide => "You can’t divide by zero."
+            .Overflow => "The result is too large for an Integer."
+            .OutOfRange => "Position $a is out of range. Use 0 to $b."
+            .BadInput => "“$a” won’t work. $b is needed."
+            .TooDeep => "Functions are calling each other without stopping."
+            .BadMath => "“$a” doesn’t work with this value."
+            .BadConvert => "“$a” can’t be converted to $b."
+            .TooLong => "The text is too long."
+        }
+    }
+}

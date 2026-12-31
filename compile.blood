@@ -1,0 +1,478 @@
+/// Checks a program and lowers it to small instructions, so a run can pause anywhere.
+namespace masar
+
+@derive(Copy, Eq)
+pub struct Ty { base: Type, array: bool = false }
+
+pub enum Value {
+    Unset
+    Int(i64)
+    Real(f64)
+    Text(str)
+    Bool(bool)
+    /// Index into `Vm.heap`, so functions share an array they are given.
+    Arr(u64)
+}
+
+pub enum Ins {
+    /// About to run this shape.
+    Step(u64)
+    Push(Value)
+    Load(u64)
+    LoadItem(u64)
+    Store(u64)
+    StoreItem(u64)
+    Clear(u64)
+    NewArray(u64)
+    Un(UnOp)
+    Bin(BinOp)
+    Jump(u64)
+    JumpFalse(u64)
+    /// Short-circuit: keep the top value and jump when it equals `on`, else drop it.
+    JumpKeep { on: bool, to: u64 }
+    Builtin { name: str, args: u64 }
+    Call { func: u64, args: u64 }
+    Drop
+    Out(bool)
+    In(u64)
+    InItem(u64)
+    Break
+    Ret
+}
+
+pub struct Slot { name: str, ty: Ty }
+
+pub struct Unit { name: str, slots: Vec<Slot> = [], params: u64 = 0, ret: Option<Type> = .None, ret_slot: Option<u64> = .None, ins: Vec<Ins> = [] }
+
+pub struct Code { units: Vec<Unit> = [], issues: Vec<Issue> = [] }
+
+/// What an expression may refer to while it is being checked.
+pub struct Scope { slots: Vec<Slot> = [], funcs: Vec<Func> = [] }
+
+priv struct Builder { scope: Scope, ins: Vec<Ins> = [], issues: Vec<Issue> = [], func: u64 = 0, id: u64 = 0 }
+
+pub fn Scope.slot(s: Scope, name: str) -> Option<u64> {
+    for i in 0..s.slots.len() { if same(s.slots[i].name, name) { return .Some(i) } }
+    .None
+}
+
+/// Edit distance, used to suggest the name a learner probably meant.
+pub fn distance(a: str, b: str) -> u64 {
+    let xs: Vec<u32> = []
+    for c in std.text.ascii_lower_str(a).chars() { let u: u32 = c; xs.push(u) }
+    let ys: Vec<u32> = []
+    for c in std.text.ascii_lower_str(b).chars() { let u: u32 = c; ys.push(u) }
+    let row: Vec<u64> = []
+    for j in 0..=ys.len() { row.push(j) }
+    for i in 0..xs.len() {
+        let diag = row[0]
+        row[0] = i + 1
+        for j in 0..ys.len() {
+            let swap = if xs[i] == ys[j] { diag } else { diag + 1 }
+            diag = row[j + 1]
+            let step = std.num.min(row[j], row[j + 1]) + 1
+            row[j + 1] = std.num.min(swap, step)
+        }
+    }
+    row[ys.len()]
+}
+
+priv fn nearest(name: str, options: Vec<str>) -> str {
+    let best = ""
+    let limit: u64 = if std.text.char_count(name) > 4 { 2 } else { 1 }
+    let far = limit + 1
+    for o in options {
+        let d = distance(name, o)
+        if d < far { far = d; best = o.clone() }
+    }
+    best
+}
+
+priv fn Scope.need(s: Scope, name: str) -> u64 fails { Problem } {
+    if s.slot(name) is .Some(i) { return i }
+    fail Problem { fault: .Undeclared, a: name.clone(), b: nearest(name, [x.name.clone() for x in s.slots]) }
+}
+
+/// Argument count and result of each built-in function.
+pub fn builtin(name: str) -> Option<(u64, Ty)> {
+    match name {
+        "abs" => .Some((1, Ty { base: .Real }))
+        "sin" | "cos" | "tan" | "arcsin" | "arccos" | "arctan" | "ln" | "log" | "log10" | "sqrt" | "toreal" => .Some((1, Ty { base: .Real }))
+        "int" | "sgn" | "len" | "tocode" | "tointeger" | "random" | "size" => .Some((1, Ty { base: .Integer }))
+        "char" | "tofixed" => .Some((2, Ty { base: .Text }))
+        "tochar" | "tostring" => .Some((1, Ty { base: .Text }))
+        _ => .None
+    }
+}
+
+priv fn wrong(want: Type, got: Ty) -> Problem {
+    Problem { fault: .WrongType, a: type_key(want), b: type_key(got.base) }
+}
+
+/// Stored in problems and translated when shown.
+pub fn type_key(t: Type) -> str { match t { .Integer => "#int", .Real => "#real", .Text => "#text", .Bool => "#bool" } }
+
+pub fn Problem.show(p: Problem, lang: Speech) -> str {
+    let q = Problem { fault: p.fault, a: key_label(p.a, lang), b: key_label(p.b, lang) }
+    q.message(lang)
+}
+
+priv fn key_label(s: str, lang: Speech) -> str {
+    match s {
+        "#int" => Type.Integer.label(lang)
+        "#real" => Type.Real.label(lang)
+        "#text" => Type.Text.label(lang)
+        "#bool" => Type.Bool.label(lang)
+        _ => s.clone()
+    }
+}
+
+priv fn numeric(t: Ty) -> bool { !t.array && (t.base == .Integer || t.base == .Real) }
+
+/// Whether a value of type `got` can be stored where `want` is expected.
+priv fn fits(want: Type, got: Ty) -> bool {
+    if got.array { return false }
+    if want == got.base { return true }
+    (want == .Integer || want == .Real) && numeric(got)
+}
+
+/// The type of node `i`, failing with the first thing a learner should fix.
+pub fn type_of(e: Expr, i: u64, s: Scope) -> Ty fails { Problem } {
+    match e.nodes[i] {
+        .Int(_) => Ty { base: .Integer }
+        .Real(_) => Ty { base: .Real }
+        .Text(_) => Ty { base: .Text }
+        .Bool(_) => Ty { base: .Bool }
+        .Name(name) => s.slots[s.need(name)?].ty
+        .Item { name, at } => {
+            let slot = s.need(name)?
+            if !s.slots[slot].ty.array { fail Problem { fault: .NotArray, a: name.clone() } }
+            let ix = value_type(e, at, s)?
+            if !numeric(ix) { fail wrong(.Integer, ix) }
+            Ty { base: s.slots[slot].ty.base }
+        }
+        .Un { op, x } => {
+            let t = value_type(e, x, s)?
+            if op == .Neg {
+                if !numeric(t) { fail Problem { fault: .NumberNeeded, a: "-" } }
+            } else if t.base != .Bool { fail Problem { fault: .BoolNeeded } }
+            t
+        }
+        .Bin { op, l, r } => {
+            let a = value_type(e, l, s)?
+            let b = value_type(e, r, s)?
+            match op {
+                .Join => Ty { base: .Text }
+                .And | .Or => {
+                    if a.base != .Bool || b.base != .Bool { fail Problem { fault: .BoolNeeded } }
+                    Ty { base: .Bool }
+                }
+                .Eq | .Ne | .Lt | .Le | .Gt | .Ge => {
+                    if !(numeric(a) && numeric(b)) && a.base != b.base { fail wrong(a.base, b) }
+                    if a.base == .Bool && op != .Eq && op != .Ne { fail Problem { fault: .NumberNeeded, a: op.symbol() } }
+                    Ty { base: .Bool }
+                }
+                _ => {
+                    if !numeric(a) || !numeric(b) { fail Problem { fault: .NumberNeeded, a: op.symbol() } }
+                    let whole = a.base == .Integer && b.base == .Integer && op != .Div && op != .Pow
+                    Ty { base: if whole { .Integer } else { .Real } }
+                }
+            }
+        }
+        .Call { name, args } => {
+            let key = std.text.ascii_lower_str(name)
+            if builtin(key) is .Some(sig) {
+                if args.len() != sig.0 { fail Problem { fault: .ArgCount, a: name.clone(), b: "${sig.0}" } }
+                if key == "size" {
+                    if !type_of(e, args[0], s)?.array { fail Problem { fault: .NeedArray } }
+                    return sig.1
+                }
+                let first = value_type(e, args[0], s)?
+                match key {
+                    "len" | "char" | "tocode" => if first.base != .Text { fail wrong(.Text, first) }
+                    "tostring" => {}
+                    "tointeger" | "toreal" => if first.base == .Bool { fail wrong(.Text, first) }
+                    _ => if !numeric(first) { fail wrong(.Real, first) }
+                }
+                if args.len() == 2 {
+                    let second = value_type(e, args[1], s)?
+                    if !numeric(second) { fail wrong(.Integer, second) }
+                }
+                return if key == "abs" { first } else { sig.1 }
+            }
+            let f = find_func(s.funcs, name)?
+            check_args(e, args, s, f)?
+            let .Some(ret) = s.funcs[f].ret else { fail Problem { fault: .NoValue, a: name.clone() } }
+            Ty { base: ret }
+        }
+    }
+}
+
+priv fn find_func(funcs: Vec<Func>, name: str) -> u64 fails { Problem } {
+    for i in 0..funcs.len() { if i > 0 && same(funcs[i].name, name) { return i } }
+    let names = [f.name.clone() for f in funcs]
+    for n in ["Abs", "Sqrt", "Len", "Char", "Random", "Size", "ToString", "ToInteger", "ToReal", "ToFixed", "Int", "Round"] { if n != "Round" { names.push(n.clone()) } }
+    fail Problem { fault: .NoFunction, a: name.clone(), b: nearest(name, names) }
+}
+
+priv fn check_args(e: Expr, args: Vec<u64>, s: Scope, f: u64) fails { Problem } {
+    let want = s.funcs[f].params.len()
+    if args.len() != want { fail Problem { fault: .ArgCount, a: s.funcs[f].name.clone(), b: "$want" } }
+    for i in 0..want {
+        let got = type_of(e, args[i], s)?
+        let ty = s.funcs[f].params[i].ty
+        if s.funcs[f].params[i].array {
+            if !got.array { fail Problem { fault: .NeedArray } }
+            if got.base != ty { fail wrong(ty, got) }
+        } else {
+            let single = value_type(e, args[i], s)?
+            if !fits(ty, single) { fail wrong(ty, single) }
+        }
+    }
+}
+
+/// Like `type_of`, but refuses a whole array where one value is needed.
+pub fn value_type(e: Expr, i: u64, s: Scope) -> Ty fails { Problem } {
+    let t = type_of(e, i, s)?
+    if t.array {
+        let name = if e.nodes[i] is .Name(n) { n.clone() } else { "" }
+        fail Problem { fault: .IsArray, a: name }
+    }
+    t
+}
+
+priv fn Builder.expr(mut b: Builder, e: Expr, i: u64) fails { Problem } {
+    match e.nodes[i] {
+        .Int(n) => b.ins.push(.Push(.Int(n)))
+        .Real(x) => b.ins.push(.Push(.Real(x)))
+        .Text(t) => b.ins.push(.Push(.Text(t.clone())))
+        .Bool(v) => b.ins.push(.Push(.Bool(v)))
+        .Name(name) => { let at = b.scope.need(name)?; b.ins.push(.Load(at)) }
+        .Item { name, at } => {
+            let slot = b.scope.need(name)?
+            b.expr(e, at)?
+            b.ins.push(.LoadItem(slot))
+        }
+        .Un { op, x } => { b.expr(e, x)?; b.ins.push(.Un(op)) }
+        .Bin { op, l, r } => {
+            b.expr(e, l)?
+            if op == .And || op == .Or {
+                let hole = b.ins.len()
+                b.ins.push(.Drop)
+                b.expr(e, r)?
+                b.ins[hole] = .JumpKeep { on: op == .Or, to: b.ins.len() }
+            } else {
+                b.expr(e, r)?
+                b.ins.push(.Bin(op))
+            }
+        }
+        .Call { name, args } => {
+            for a in args { b.expr(e, a)? }
+            let key = std.text.ascii_lower_str(name)
+            if builtin(key) is .Some(_) {
+                b.ins.push(.Builtin { name: key, args: args.len() })
+            } else {
+                let func = find_func(b.scope.funcs, name)?
+                b.ins.push(.Call { func, args: args.len() })
+            }
+        }
+    }
+}
+
+/// Parses, checks and lowers one expression, returning its type.
+priv fn Builder.value(mut b: Builder, text: str) -> Ty fails { Problem } {
+    let e = parse(text)?
+    let t = value_type(e, e.root, b.scope)?
+    b.expr(e, e.root)?
+    t
+}
+
+priv fn Builder.condition(mut b: Builder, text: str) fails { Problem } {
+    if b.value(text)?.base != .Bool { fail Problem { fault: .BoolNeeded } }
+}
+
+priv fn Builder.number(mut b: Builder, text: str) fails { Problem } {
+    let t = b.value(text)?
+    if !numeric(t) { fail wrong(.Integer, t) }
+}
+
+/// Where Assign and Input store: a plain variable, or an element whose index is lowered first.
+priv fn Builder.target(mut b: Builder, text: str) -> (u64, bool) fails { Problem } {
+    let e = parse(text)?
+    match e.nodes[e.root] {
+        .Name(name) => {
+            let slot = b.scope.need(name)?
+            if b.scope.slots[slot].ty.array { fail Problem { fault: .IsArray, a: name.clone() } }
+            (slot, false)
+        }
+        .Item { name, at } => {
+            let _ = type_of(e, e.root, b.scope)?
+            b.expr(e, at)?
+            (b.scope.need(name)?, true)
+        }
+        _ => fail Problem { fault: .BadName, a: text.clone() }
+    }
+}
+
+pub fn names_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in text.replace("،", ",").split(",") { out.push(n.trim()) }
+    out
+}
+
+priv fn Builder.declare(mut b: Builder, name: str, ty: Ty) -> u64 fails { Problem } {
+    check_name(name)?
+    if b.scope.slot(name) is .Some(_) { fail Problem { fault: .Twice, a: name.clone() } }
+    b.scope.slots.push(Slot { name: name.clone(), ty })
+    b.scope.slots.len() - 1
+}
+
+priv fn Builder.stmt(mut b: Builder, s: Stmt) fails { Problem } {
+    let start = b.ins.len()
+    if s.kind != .Do { b.ins.push(.Step(s.id)) }
+    match s.kind {
+        .Comment => {}
+        .Break => b.ins.push(.Break)
+        .Declare => {
+            for name in names_of(s.a) {
+                if s.flag {
+                    b.number(s.b)?
+                    let slot = b.declare(name, Ty { base: s.ty, array: true })?
+                    b.ins.push(.NewArray(slot))
+                } else {
+                    let slot = b.declare(name, Ty { base: s.ty })?
+                    b.ins.push(.Clear(slot))
+                }
+            }
+        }
+        .Assign => {
+            let (slot, item) = b.target(s.a)?
+            let got = b.value(s.b)?
+            let want = b.scope.slots[slot].ty.base
+            if !fits(want, got) { fail wrong(want, got) }
+            b.ins.push(if item { .StoreItem(slot) } else { .Store(slot) })
+        }
+        .Input => {
+            let (slot, item) = b.target(s.a)?
+            b.ins.push(if item { .InItem(slot) } else { .In(slot) })
+        }
+        .Output => { let _ = b.value(s.a)?; b.ins.push(.Out(s.flag)) }
+        .Call => {
+            let e = parse(s.a)?
+            let .Call { name, args } = e.nodes[e.root].clone() else { fail Problem { fault: .Expected, a: "()" } }
+            if builtin(std.text.ascii_lower_str(name)) is .Some(_) {
+                let _ = type_of(e, e.root, b.scope)?
+            } else {
+                check_args(e, args, b.scope, find_func(b.scope.funcs, name)?)?
+            }
+            b.expr(e, e.root)?
+            b.ins.push(.Drop)
+        }
+        .If => {
+            b.condition(s.a)?
+            let no = b.ins.len()
+            b.ins.push(.Drop)
+            b.block(s.body)
+            let end = b.ins.len()
+            b.ins.push(.Drop)
+            b.ins[no] = .JumpFalse(b.ins.len())
+            b.block(s.other)
+            b.ins[end] = .Jump(b.ins.len())
+        }
+        .While => {
+            b.condition(s.a)?
+            let out = b.ins.len()
+            b.ins.push(.Drop)
+            b.block(s.body)
+            b.id = s.id
+            b.ins.push(.Jump(start))
+            b.ins[out] = .JumpFalse(b.ins.len())
+        }
+        .Do => {
+            b.block(s.body)
+            b.id = s.id
+            b.ins.push(.Step(s.id))
+            b.condition(s.a)?
+            b.ins.push(.Un(.Not))
+            b.ins.push(.JumpFalse(start))
+        }
+        .For => {
+            let slot = b.scope.need(s.a.trim())?
+            if !numeric(b.scope.slots[slot].ty) { fail wrong(.Integer, b.scope.slots[slot].ty) }
+            b.number(s.b)?
+            b.ins.push(.Store(slot))
+            let retry = b.ins.len()
+            b.ins.push(.Step(s.id))
+            b.ins.push(.Load(slot))
+            b.number(s.c)?
+            b.ins.push(.Bin(if s.flag { .Ge } else { .Le }))
+            let out = b.ins.len()
+            b.ins.push(.Drop)
+            b.block(s.body)
+            b.id = s.id
+            b.ins.push(.Load(slot))
+            b.number(if s.d.trim().is_empty() { "1" } else { s.d })?
+            b.ins.push(.Bin(if s.flag { .Sub } else { .Add }))
+            b.ins.push(.Store(slot))
+            b.ins.push(.Jump(retry))
+            b.ins[out] = .JumpFalse(b.ins.len())
+            // The first test belongs to the same visit as the start value.
+            b.ins[start] = .Jump(start + 1)
+        }
+    }
+}
+
+/// Lowers a list, noting a problem per shape and carrying on, so all of them show at once.
+priv fn Builder.block(mut b: Builder, list: Vec<Stmt>) {
+    for s in list {
+        b.id = s.id
+        b.stmt(s) catch { p => {
+            b.issues.push(Issue { func: b.func, id: s.id, why: p })
+            // A loop with a bad heading still deserves checks inside.
+            if s.kind == .If || s.kind == .While || s.kind == .For { b.block(s.body); b.block(s.other) }
+            if s.kind == .Declare { b.guess(s) }
+        } }
+    }
+}
+
+/// Registers valid names from a faulty Declare so later shapes don't repeat its problem.
+priv fn Builder.guess(mut b: Builder, s: Stmt) {
+    for name in names_of(s.a) {
+        let ok = try check_name(name)
+        if ok is .Ok(_) && b.scope.slot(name) is .None { b.scope.slots.push(Slot { name: name.clone(), ty: Ty { base: s.ty, array: s.flag } }) }
+    }
+}
+
+pub fn compile(p: Program) -> Code {
+    let code = Code {}
+    for f in 0..p.funcs.len() {
+        let b = Builder { scope: Scope { funcs: p.funcs.clone() }, func: f }
+        b.head(p, f) catch { why => b.issues.push(Issue { func: f, id: 0, why }) }
+        b.block(p.funcs[f].body)
+        let ret_slot: Option<u64> = .None
+        if p.funcs[f].ret is .Some(want) {
+            ret_slot = b.scope.slot(p.funcs[f].ret_var.trim())
+            match ret_slot {
+                .None => b.issues.push(Issue { func: f, id: 0, why: Problem { fault: .NoResult, a: p.funcs[f].name.clone() } })
+                .Some(i) => {
+                    let got = b.scope.slots[i].ty
+                    if !fits(want, got) { b.issues.push(Issue { func: f, id: 0, why: wrong(want, got) }) }
+                }
+            }
+        }
+        b.ins.push(.Ret)
+        code.units.push(Unit {
+            name: p.funcs[f].name.clone(), slots: std.mem.take(mut b.scope.slots), params: p.funcs[f].params.len()
+            ret: p.funcs[f].ret, ret_slot, ins: std.mem.take(mut b.ins)
+        })
+        code.issues.append_move(std.mem.take(mut b.issues))
+    }
+    code
+}
+
+priv fn Builder.head(mut b: Builder, p: Program, f: u64) fails { Problem } {
+    let name = p.funcs[f].name.clone()
+    check_name(name)?
+    for g in 0..f { if same(p.funcs[g].name, name) { fail Problem { fault: .Twice, a: name } } }
+    for q in p.funcs[f].params { let _ = b.declare(q.name.trim(), Ty { base: q.ty, array: q.array })? }
+}

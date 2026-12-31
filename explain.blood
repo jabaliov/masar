@@ -1,0 +1,215 @@
+/// Says in words what the last step did, with the values it used.
+namespace masar
+
+/// Keeps a piece of code in its own direction inside an Arabic sentence.
+pub fn iso(s: str) -> str {
+    let out = ""
+    out.push_scalar(0x2066)
+    out.push(s)
+    out.push_scalar(0x2069)
+    out
+}
+
+/// Works an expression out against a copy of the run. `.None` when it calls the learner's own functions or fails.
+priv fn peek(mut vm: Vm, code: Code, e: Expr, i: u64) -> Option<Value> {
+    if vm.frames.is_empty() { return .None }
+    let top = vm.frames.len() - 1
+    let unit = vm.frames[top].unit
+    match e.nodes[i] {
+        .Int(n) => .Some(.Int(n))
+        .Real(x) => .Some(.Real(x))
+        .Text(t) => .Some(.Text(t.clone()))
+        .Bool(b) => .Some(.Bool(b))
+        .Name(name) => {
+            for s in 0..code.units[unit].slots.len() {
+                if same(code.units[unit].slots[s].name, name) {
+                    if vm.frames[top].vars[s] is .Unset { return .None }
+                    return .Some(vm.frames[top].vars[s].clone())
+                }
+            }
+            .None
+        }
+        .Item { name, at } => {
+            let where = peek(mut vm, code, e, at)?
+            for s in 0..code.units[unit].slots.len() {
+                if !same(code.units[unit].slots[s].name, name) { continue }
+                let n = as_whole(where) catch { _ => return .None }
+                let .Arr(h) = vm.frames[top].vars[s] else { return .None }
+                if n < 0 || n >= vm.heap[h].items.len().to_i64() || vm.heap[h].items[n.to_u64()] is .Unset { return .None }
+                return .Some(vm.heap[h].items[n.to_u64()].clone())
+            }
+            .None
+        }
+        .Un { op, x } => {
+            let v = peek(mut vm, code, e, x)?
+            match op {
+                .Not => .Some(.Bool(!(v is .Bool(true))))
+                .Neg => .Some(match v { .Int(n) => .Int(std.i64.checked_neg(n) catch { _ => return .None }), _ => .Real(-as_real(v)) })
+            }
+        }
+        .Bin { op, l, r } => {
+            let a = peek(mut vm, code, e, l)?
+            if op == .And && a is .Bool(false) { return .Some(a) }
+            if op == .Or && a is .Bool(true) { return .Some(a) }
+            let b = peek(mut vm, code, e, r)?
+            if op == .And || op == .Or { return .Some(b) }
+            let v = binary(op, a, b) catch { _ => return .None }
+            .Some(v)
+        }
+        .Call { name, args } => {
+            let key = std.text.ascii_lower_str(name)
+            if builtin(key) is .None { return .None }
+            let given: Vec<Value> = []
+            for a in args { given.push(peek(mut vm, code, e, a)?) }
+            let v = vm.builtin(key, given) catch { _ => return .None }
+            .Some(v)
+        }
+    }
+}
+
+/// The value of source text at this point of the run.
+pub fn value_at(vm: Vm, code: Code, text: str) -> Option<Value> {
+    let e = parse(text) catch { _ => return .None }
+    let copy = vm.clone()
+    peek(mut copy, code, e, e.root)
+}
+
+priv fn spoken(v: Value, lang: Speech) -> str {
+    match v {
+        .Text(s) => "\"${short(s)}\""
+        .Bool(b) => if lang == .Arabic { if b { "صحيح" } else { "خطأ" } } else { "$b" }
+        _ => v.text()
+    }
+}
+
+/// `x = 3` for each variable the text mentions, once.
+priv fn known(vm: Vm, code: Code, text: str, lang: Speech) -> Vec<str> {
+    let out: Vec<str> = []
+    let e = parse(text) catch { _ => return out }
+    let copy = vm.clone()
+    for i in 0..e.nodes.len() {
+        let name = match e.nodes[i] {
+            .Name(n) => n.clone()
+            .Item { name, at } => { let .Some(v) = peek(mut copy, code, e, at) else { continue }; "$name[${v.text()}]" }
+            _ => continue
+        }
+        let .Some(v) = peek(mut copy, code, e, i) else { continue }
+        if v is .Arr(_) { continue }
+        let line = iso("$name = ${spoken(v, lang)}")
+        if !out.contains(line) { out.push(line) }
+    }
+    out
+}
+
+priv fn because(vm: Vm, code: Code, text: str, lang: Speech) -> str {
+    let parts = known(vm, code, text, lang)
+    if parts.is_empty() { return "" }
+    if lang == .Arabic { " لأن ${std.text.join(parts, " و ")}" } else { " because ${std.text.join(parts, " and ")}" }
+}
+
+/// Whether text is just a value, so there's nothing to work out.
+priv fn plain_value(text: str) -> bool {
+    let e = parse(text) catch { _ => return true }
+    match e.nodes[e.root] { .Int(_) | .Real(_) | .Text(_) | .Bool(_) => true, _ => false }
+}
+
+priv fn one_name(text: str) -> bool {
+    let e = parse(text) catch { _ => return false }
+    e.nodes[e.root] is .Name(_)
+}
+
+/// What happened between `before` and `after`, or nothing when there's nothing to say.
+pub fn explain(p: Program, code: Code, before: Vm, after: Vm, lang: Speech) -> str {
+    let ar = lang == .Arabic
+    if before.at == 0 || before.frames.is_empty() { return "" }
+    let unit = before.unit()
+    let .Some(s) = find(p.funcs[unit].body, before.at) else { return "" }
+    if after.status is .Failed(why) { return if ar { "توقف التنفيذ هنا: ${why.show(lang)}" } else { "The run stopped here: ${why.show(lang)}" } }
+    if after.frames.len() > before.frames.len() {
+        let name = iso(code.units[after.unit()].name)
+        return if ar { "دخلنا الدالة $name، وسنرجع إلى هذا الشكل بعد أن تنتهي." } else { "We entered the function $name. We’ll come back to this shape when it ends." }
+    }
+    let a = iso(s.a.trim())
+    let said = match s.kind {
+        .Declare => if ar { "حجزنا مكاناً باسم $a، ولا قيمة فيه بعد." } else { "We made room for $a, with nothing stored yet." }
+        .Comment => if ar { "هذه ملاحظة للقارئ، ولا تغيّر شيئاً." } else { "This is a note for the reader. It changes nothing." }
+        .Break => if ar { "توقفنا عند نقطة توقف." } else { "We paused at a breakpoint." }
+        .Assign => {
+            let v = value_at(before, code, s.b)
+            let slot = code_slot(before, code, s.a)
+            if slot is .Some(ty) { v = kept(v, ty) }
+            match v {
+                .Some(x) => {
+                    let n = iso(spoken(x, lang))
+                    if plain_value(s.b) { if ar { "وضعنا $n في $a." } else { "We put $n in $a." } }
+                    else {
+                        let sum = iso(s.b.trim())
+                        let why = because(before, code, s.b, lang)
+                        if ar { "حسبنا $sum فكان الناتج $n$why، ووضعناه في $a." } else { "We worked out $sum. It’s $n$why, and it went into $a." }
+                    }
+                }
+                .None => if ar { "انتهى حساب ${iso(s.b.trim())}، ووضعنا الناتج في $a." } else { "We finished working out ${iso(s.b.trim())} and put the result in $a." }
+            }
+        }
+        .Input => {
+            if after.status is .Waiting(_) { return if ar { "ننتظر منك قيمة لتوضع في $a." } else { "Waiting for you to give a value for $a." } }
+            match value_at(if after.frames.len() == before.frames.len() { after } else { before }, code, s.a) {
+                .Some(x) => if ar { "وضعنا القيمة التي كتبتها، ${iso(spoken(x, lang))}، في $a." } else { "The value you typed, ${iso(spoken(x, lang))}, went into $a." }
+                .None => if ar { "وضعنا القيمة التي كتبتها في $a." } else { "The value you typed went into $a." }
+            }
+        }
+        .Output => match value_at(before, code, s.a) {
+            .Some(x) => {
+                if one_name(s.a) { return if ar { "عرضنا قيمة $a على الشاشة، وهي ${iso(spoken(x, lang))}." } else { "We showed the value of $a, which is ${iso(spoken(x, lang))}." } }
+                let why = if plain_value(s.a) { "" } else { because(before, code, s.a, lang) }
+                if ar { "عرضنا ${iso(spoken(x, lang))} على الشاشة$why." } else { "We showed ${iso(spoken(x, lang))}$why." }
+            }
+            .None => if ar { "عرضنا الناتج على الشاشة." } else { "We showed the result." }
+        }
+        .Call => if ar { "انتهى الاستدعاء $a." } else { "The call $a is finished." }
+        .If | .While | .Do => {
+            let .Some(v) = value_at(before, code, s.a) else { return if ar { "حسبنا الشرط $a لنعرف أي طريق نسلك." } else { "We worked out $a to choose the path." } }
+            let yes = v is .Bool(true)
+            let why = because(before, code, s.a, lang)
+            let then = match s.kind {
+                .If => if yes { if ar { "فذهبنا إلى «نعم»" } else { "so we took the Yes path" } } else if ar { "فذهبنا إلى «لا»" } else { "so we took the No path" }
+                .While => if yes { if ar { "فدخلنا الحلقة" } else { "so we went into the loop" } } else if ar { "فخرجنا من الحلقة" } else { "so we left the loop" }
+                _ => if yes { if ar { "فنكرر مرة أخرى" } else { "so we go around again" } } else if ar { "فخرجنا من الحلقة" } else { "so we left the loop" }
+            }
+            if ar { "الشرط $a ${if yes { "صحيح" } else { "خطأ" }}$why، $then." } else { "$a is ${if yes { "true" } else { "false" }}$why, $then." }
+        }
+        .For => {
+            // On the first visit the counter only gets its value during this step.
+            let then = if after.frames.len() == before.frames.len() { after.clone() } else { before.clone() }
+            let i = value_at(then, code, s.a)
+            let end = value_at(then, code, s.c)
+            let .Some(x) = i else { return "" }
+            let .Some(y) = end else { return "" }
+            let n = iso("${s.a.trim()} = ${x.text()}")
+            let limit = iso(y.text())
+            let going = if s.flag { as_real(x) >= as_real(y) } else { as_real(x) <= as_real(y) }
+            if going { if ar { "العدّاد $n لم يتجاوز $limit، فدخلنا الحلقة." } else { "The counter $n hasn’t passed $limit, so we went into the loop." } }
+            else if ar { "العدّاد $n تجاوز $limit، فخرجنا من الحلقة." } else { "The counter $n has passed $limit, so we left the loop." }
+        }
+    }
+    if after.frames.len() < before.frames.len() {
+        let name = iso(code.units[unit].name)
+        said.push(if ar { " وبهذا انتهت الدالة $name ورجعنا إلى من استدعاها." } else { " That ends the function $name, so we went back to where it was called." })
+    }
+    said
+}
+
+/// The value as its variable stores it: 3 in a Real variable, for example.
+priv fn kept(v: Option<Value>, ty: Type) -> Option<Value> {
+    let .Some(x) = v.clone() else { return .None }
+    let y = coerce(x, ty) catch { _ => return v.clone() }
+    .Some(y)
+}
+
+/// The declared type a shape's target stores.
+priv fn code_slot(vm: Vm, code: Code, target: str) -> Option<Type> {
+    let e = parse(target) catch { _ => return .None }
+    let name = match e.nodes[e.root] { .Name(n) => n.clone(), .Item { name, .. } => name.clone(), _ => return .None }
+    for s in code.units[vm.unit()].slots { if same(s.name, name) { return .Some(s.ty.base) } }
+    .None
+}

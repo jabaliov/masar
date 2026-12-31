@@ -1,0 +1,162 @@
+/// Colours and the few controls the window is built from.
+namespace masar
+
+@derive(Copy)
+pub struct Look {
+    dark: bool
+    back: ui.Color
+    panel: ui.Color
+    raised: ui.Color
+    line: ui.Color
+    text: ui.Color
+    soft: ui.Color
+    accent: ui.Color
+    danger: ui.Color
+    wire: ui.Color
+}
+
+priv fn rgb(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
+
+pub fn Look.of(dark: bool) -> Look {
+    if dark {
+        return Look {
+            dark, back: rgb(0x1c1c1e), panel: rgb(0x262628), raised: rgb(0x3a3a3c), line: rgb(0x3d3d41), text: rgb(0xf5f5f7)
+            soft: rgb(0xaeaeb2), accent: rgb(0x0a84ff), danger: rgb(0xff6961), wire: rgb(0x8e8e93)
+        }
+    }
+    Look {
+        dark, back: rgb(0xf5f5f7), panel: rgb(0xffffff), raised: rgb(0xececee), line: rgb(0xdcdce0), text: rgb(0x1d1d1f)
+        soft: rgb(0x636368), accent: rgb(0x0066d6), danger: rgb(0xc9211a), wire: rgb(0x8a8a90)
+    }
+}
+
+/// The colour that identifies a kind of shape, everywhere it appears.
+pub fn Look.ink(l: Look, k: Kind) -> ui.Color {
+    let (light, dark): (u32, u32) = match k {
+        .Declare => (0x8944ab, 0xda8fff)
+        .Assign => (0x0058c4, 0x64a8ff)
+        .Input => (0x007a8a, 0x5de6ff)
+        .Output => (0x1c7c34, 0x4cd964)
+        .If => (0xb25000, 0xffb340)
+        .While | .For | .Do => (0xb8155a, 0xff7eb0)
+        .Call => (0x5a49c8, 0xa99bff)
+        .Comment => (0x636368, 0xaeaeb2)
+        .Break => (0xc9211a, 0xff6961)
+    }
+    rgb(if l.dark { dark } else { light })
+}
+
+pub fn Look.fill(l: Look, k: Kind) -> ui.Color { ui.Color.over_srgb(l.panel, l.ink(k), if l.dark { 0.20 } else { 0.09 }) }
+
+pub fn Kind.symbol(k: Kind) -> str {
+    match k {
+        .Declare => "shippingbox", .Assign => "equal.square", .Input => "keyboard", .Output => "text.bubble", .If => "arrow.triangle.branch"
+        .While => "arrow.clockwise", .For => "repeat", .Do => "arrow.uturn.up", .Call => "function", .Comment => "text.quote", .Break => "pause.circle"
+    }
+}
+
+pub fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    v.text(key, text, v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }))
+}
+
+pub fn icon(mut v: ui.View<Msg>, key: str, symbol: str, size: f32, color: ui.Color) {
+    v.system_symbol(key, symbol, size + 6.0, size, 1, .Color { color })
+    v.decorative()
+}
+
+/// Text inside a control that already carries its own label.
+pub fn caption(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    words(mut v, key, text, size, face, color)
+    v.decorative()
+}
+
+/// A toolbar item: symbol above its name.
+pub fn tool(mut v: ui.View<Msg>, l: Look, key: str, symbol: str, label: str, on: bool, move msg: Msg, tint: Option<ui.Color> = .None) {
+    let st = v.style(ui.Style { radius: 7.0, hover_bg: if on { .Some(l.raised) } else { .None }, pressed_bg: if on { .Some(l.line) } else { .None }, opacity: if on { 1.0 } else { 0.38 } })
+    v.col(key, ui.Box { style: st, w: .Hug, min_w: 52.0, h: .Fixed(46.0), gap: 1.0, align: .Center, justify: .Center, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
+        v.describe_label(label)
+        if on { v.on_click(move msg) } else { v.describe(ui.DISABLED, "") }
+        icon(mut v, "i", symbol, 16.0, tint ?? l.text)
+        caption(mut v, "t", label, 11.0, ui.FACE_REGULAR, l.soft)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Weight { Main, Plain, Quiet, Danger }
+
+pub fn push(mut v: ui.View<Msg>, l: Look, key: str, label: str, weight: Weight, move msg: Msg, fill: bool = false) {
+    let (bg, ink) = match weight {
+        .Main => (l.accent, rgb(0xffffff))
+        .Plain => (l.raised, l.text)
+        .Quiet => (l.panel, l.accent)
+        .Danger => (l.raised, l.danger)
+    }
+    let st = v.style(ui.Style {
+        radius: 7.0, bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, ink, 0.10)), pressed_bg: .Some(ui.Color.over_srgb(bg, ink, 0.18))
+    })
+    v.row(key, ui.Box { style: st, w: if fill { .Fill } else { .Hug }, h: .Fixed(30.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        caption(mut v, "t", label, 13.0, ui.FACE_MEDIUM, ink)
+    }
+}
+
+/// Joined choices with one selected.
+pub fn choices(mut v: ui.View<Msg>, l: Look, key: str, labels: Vec<str>, picked: u64, send: |u64| -> Msg) {
+    let tray = v.style(ui.Style { radius: 8.0, bg: .Some(l.raised) })
+    v.row(key, ui.Box { style: tray, w: .Fill, h: .Fixed(30.0), pad: ui.Insets.all(2.0), gap: 2.0, align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            let on = i == picked
+            let st = v.style(ui.Style {
+                radius: 6.0, bg: if on { .Some(if l.dark { rgb(0x636366) } else { l.panel }) } else { .Some(ui.Color.clear()) }, hover_bg: .Some(if on { if l.dark { rgb(0x636366) } else { l.panel } } else { l.line }), color: .Some(if on { l.text } else { l.soft })
+                font: ui.Font.aligned(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+                shadow_blur: if on { 3.0 } else { 0.0 }, shadow_dy: 1.0, shadow_alpha: if on { 0.15 } else { 0.0 }
+            })
+            v.button_box("c$i", labels[i], .Fill, .Fill, st, send(i))
+            if on { v.describe(ui.SELECTED, "") }
+        }
+    }
+}
+
+pub fn switch_row(mut v: ui.View<Msg>, l: Look, key: str, label: str, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.describe_switch(on)
+        v.describe_label(label)
+        v.on_click(move msg)
+        caption(mut v, "t", label, 13.0, ui.FACE_REGULAR, l.text)
+        v.space()
+        let track = v.style(ui.Style { radius: 10.0, bg: .Some(if on { rgb(if l.dark { 0x30d158 } else { 0x28a745 }) } else { l.line }) })
+        v.row("track", ui.Box { style: track, w: .Fixed(36.0), h: .Fixed(20.0), pad: ui.Insets.all(2.0), justify: if on { .End } else { .Start } }) { mut v =>
+            v.rect("knob", ui.Box { style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0xffffff)) }), w: .Fixed(16.0), h: .Fixed(16.0) })
+        }
+        v.decorative()
+    }
+}
+
+/// A labelled text field. Expressions read left to right in both languages.
+pub fn entry(mut v: ui.View<Msg>, l: Look, key: str, label: str, hint: str, value: str, bad: bool, code: bool, slot: Part) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        if !label.is_empty() { words(mut v, "l", label, 12.0, ui.FACE_REGULAR, l.soft) }
+        let st = v.style(ui.Style {
+            direction: if code { .LeftToRight } else { .Inherit }, radius: 6.0, bg: .Some(l.back), border_w: if bad { 1.5 } else { 1.0 }
+            border: .Some(if bad { l.danger } else { l.line }), color: .Some(if value.is_empty() { l.soft } else { l.text }), caret_ink: .Some(l.text), font: ui.Font.sized(13.0, if code && !has_arabic(value) && !value.is_empty() { ui.FACE_MONO } else { ui.FACE_REGULAR })
+            pad: ui.Insets.xy(8.0, 0.0)
+        })
+        v.field("f", hint, value, ui.FieldSpec { h: .Fixed(32.0), style: st }) { move s => Msg.Edit { slot, text: s } }
+        v.describe_label(if label.is_empty() { hint } else { label })
+    }
+}
+
+pub fn divider(mut v: ui.View<Msg>, l: Look, key: str) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(l.line) }), h: .Fixed(1.0) })
+}
+
+pub fn warning(mut v: ui.View<Msg>, l: Look, key: str, text: str) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.over_srgb(l.panel, l.danger, 0.10)) })
+    v.row(key, ui.Box { style: st, h: .Hug, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
+        icon(mut v, "i", "exclamationmark.triangle.fill", 13.0, l.danger)
+        // A message that opens with a quoted Latin name would otherwise read left to right.
+        let shown = if has_arabic(text) { "‏$text" } else { text }
+        v.text_box("t", shown, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(l.text) }))
+    }
+}

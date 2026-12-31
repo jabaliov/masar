@@ -1,0 +1,86 @@
+/// Draws a chart as SVG, for saving it as a picture or a page.
+namespace masar
+
+/// The Mac half: files opened from Finder, and turning SVG into PNG or PDF.
+pub extern service Bridge {
+    fn inbox() -> i32 = "masar_inbox"
+    fn take(mut out: [u8]) -> i32 = "masar_take"
+    fn draw(svg: [u8], path: [u8], pdf: i32) -> i32 = "masar_draw"
+}
+
+/// Colours are kept in linear light; files want sRGB.
+priv fn hex(c: ui.Color) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for x in [c.r, c.g, c.b] {
+        let y = if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+        let n = std.num.clamp(y * 255.0 + 0.5, 0.0, 255.0).to_u64()
+        out.push(digits[n / 16..n / 16 + 1])
+        out.push(digits[n % 16..n % 16 + 1])
+    }
+    out
+}
+
+priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+priv fn put_text(mut out: str, x: f32, y: f32, size: f32, bold: bool, ink: ui.Color, text: str) {
+    let font = if has_arabic(text) { "SF Arabic, Geeza Pro, Arial" } else { "Helvetica Neue, Helvetica, Arial" }
+    out.push("<text x=\"$x\" y=\"$y\" font-family=\"$font\" font-size=\"$size\"${if bold { " font-weight=\"600\"" } else { "" }} text-anchor=\"middle\" fill=\"${hex(ink)}\">${escaped(text)}</text>\n")
+}
+
+/// One function's chart on white, in the colours of the light window.
+pub fn picture(f: Func, title: str, lang: Speech) -> str {
+    let l = Look.of(false)
+    let c = chart_of(f, lang)
+    let top: f32 = if title.is_empty() { 0.0 } else { 36.0 }
+    let w = std.num.max(c.w, 320.0)
+    let left = (w - c.w) / 2.0
+    let h = c.h + top
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$w\" height=\"$h\" viewBox=\"0 0 $w $h\">\n<rect width=\"$w\" height=\"$h\" fill=\"#ffffff\"/>\n"
+    if top > 0.0 { put_text(mut out, w / 2.0, 28.0, 17.0, true, l.text, title) }
+    out.push("<g transform=\"translate($left $top)\">\n")
+    for e in c.wires {
+        out.push("<path d=\"M${e.x1} ${e.y1}L${e.x2} ${e.y2}\" stroke=\"${hex(l.wire)}\" stroke-width=\"1.6\" stroke-linecap=\"round\"/>\n")
+        if e.arrow {
+            let dx: f32 = if e.x2 > e.x1 { 1.0 } else if e.x2 < e.x1 { -1.0 } else { 0.0 }
+            let dy: f32 = if e.y2 > e.y1 { 1.0 } else if e.y2 < e.y1 { -1.0 } else { 0.0 }
+            let mx = e.x2 - dx * 9.0
+            let my = e.y2 - dy * 9.0
+            out.push("<path d=\"M${e.x2} ${e.y2}L${mx - dy * 5.0} ${my + dx * 5.0}L${mx + dy * 5.0} ${my - dx * 5.0}Z\" fill=\"${hex(l.wire)}\"/>\n")
+        }
+    }
+    for t in c.tags { put_text(mut out, t.x + 17.0, t.y + 13.0, 12.0, false, l.soft, t.text) }
+    for s in c.spots {
+        let cx = s.x + s.w / 2.0
+        if s.cap {
+            out.push("<rect x=\"${s.x}\" y=\"${s.y}\" width=\"${s.w}\" height=\"${s.h}\" rx=\"${s.h / 2.0}\" fill=\"${hex(l.raised)}\" stroke=\"${hex(l.wire)}\" stroke-width=\"1.5\"/>\n")
+            put_text(mut out, cx, s.y + s.h / 2.0 + 4.5, 13.0, true, l.text, s.text)
+            continue
+        }
+        let ink = l.ink(s.kind)
+        let paint = "fill=\"${hex(l.fill(s.kind))}\" stroke=\"${hex(ink)}\" stroke-width=\"1.5\""
+        if s.kind == .Declare || s.kind == .Assign || s.kind == .Call || s.kind == .Comment || s.kind == .Break {
+            out.push("<rect x=\"${s.x}\" y=\"${s.y}\" width=\"${s.w}\" height=\"${s.h}\" rx=\"7\" $paint/>\n")
+            if s.kind == .Call { for x in [s.x + 8.0, s.x + s.w - 8.0] { out.push("<path d=\"M$x ${s.y}V${s.y + s.h}\" stroke=\"${hex(ink)}\" stroke-width=\"1.5\"/>\n") } }
+        } else {
+            let points: Vec<str> = ["${s.x + p.x},${s.y + p.y}" for p in corners(s.kind, s.w, s.h)]
+            out.push("<polygon points=\"${std.text.join(points, " ")}\" $paint/>\n")
+        }
+        let mid = s.y + s.h / 2.0
+        if s.kind == .Break { put_text(mut out, cx, mid + 4.0, 11.0, false, ink, s.caption); continue }
+        put_text(mut out, cx, mid - 5.0, 11.0, false, ink, s.caption)
+        put_text(mut out, cx, mid + 13.0, 13.0, false, l.text, s.text)
+    }
+    out.push("</g>\n</svg>\n")
+    out
+}
+
+/// Every function as its own page, each ended by a zero byte.
+pub fn pages(p: Program, lang: Speech) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..p.funcs.len() {
+        for b in std.bytes.of_str(picture(p.funcs[i], if i == 0 { p.title } else { "" }, lang)) { out.push(b) }
+        out.push(0)
+    }
+    out
+}

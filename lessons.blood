@@ -1,0 +1,291 @@
+/// Exercises a learner solves with a chart, and the checks that mark them.
+namespace masar
+
+/// One trial: what gets typed in, and what must come out after the last answer.
+/// `nums` must be the last numbers shown, in order. `word` must appear and `never` must not; `|` separates spellings.
+pub struct Trial { given: Vec<str>, nums: Vec<f64> = [], word: str = "", never: str = "" }
+
+pub struct Lesson {
+    /// Stays the same for good: saved charts and progress refer to it.
+    key: str
+    title: (str, str)
+    task: (str, str)
+    /// From a nudge to nearly the answer.
+    hints: Vec<(str, str)>
+    trials: Vec<Trial>
+}
+
+/// How one trial went.
+pub struct Verdict { ok: bool, given: str, want: str, got: str, why: str = "" }
+
+const LESSON_MARK: str = "masar-lesson:"
+/// Enough for any sensible answer to these exercises; more means a loop that never ends.
+const TRIAL_STEPS: u64 = 100_000
+
+priv fn pick(both: (str, str), lang: Speech) -> str { if lang == .Arabic { both.0.clone() } else { both.1.clone() } }
+
+pub fn Lesson.name(l: Lesson, lang: Speech) -> str { pick(l.title, lang) }
+pub fn Lesson.text(l: Lesson, lang: Speech) -> str { pick(l.task, lang) }
+pub fn Lesson.hint(l: Lesson, i: u64, lang: Speech) -> str { pick(l.hints[i], lang) }
+
+pub fn lessons() -> Vec<Lesson> {
+    [
+        Lesson {
+            key: "area", title: ("مساحة المستطيل", "Area of a Rectangle")
+            task: ("اقرأ طول المستطيل ثم عرضه، واعرض مساحته.", "Read a rectangle’s length, then its width. Show its area.")
+            hints: [
+                ("تحتاج متغيرين للطول والعرض. ابدأ بشكل تعريف.", "You need two variables, one for the length and one for the width. Start with a Declare shape.")
+                ("بعد التعريف ضع شكلي إدخال، واحداً لكل متغير.", "After declaring, add two Input shapes, one per variable.")
+                ("المساحة هي الطول × العرض، وعلامة الضرب هنا *. اعرض الناتج بشكل إخراج.", "Area is length × width, and * means multiply. Show the result with an Output shape.")
+            ]
+            trials: [
+                Trial { given: ["5", "3"], nums: [15.0] }, Trial { given: ["10", "10"], nums: [100.0] }
+                Trial { given: ["7", "1"], nums: [7.0] }, Trial { given: ["0", "4"], nums: [0.0] }
+            ]
+        }
+        Lesson {
+            key: "average", title: ("معدل ثلاث درجات", "Average of Three Grades")
+            task: ("اقرأ ثلاث درجات، واعرض معدلها. قد تكون في الدرجة كسور، مثل 7.5.", "Read three grades and show their average. A grade can have a fraction, such as 7.5.")
+            hints: [
+                ("النوع «صحيح» لا يقبل الكسور. أي نوع يناسب الدرجات؟", "Integer can’t hold a fraction. Which type fits grades?")
+                ("المعدل هو مجموع الدرجات مقسوماً على عددها.", "An average is the total divided by how many there are.")
+                ("القسمة تُحسب قبل الجمع. ضع الجمع بين قوسين ثم اقسم على 3.", "Division happens before addition. Put the sum in brackets, then divide by 3.")
+            ]
+            trials: [
+                Trial { given: ["80", "90", "100"], nums: [90.0] }, Trial { given: ["7.5", "8", "9.5"], nums: [25.0 / 3.0] }
+                Trial { given: ["0", "0", "0"], nums: [0.0] }, Trial { given: ["10", "0", "0"], nums: [10.0 / 3.0] }
+            ]
+        }
+        Lesson {
+            key: "even", title: ("زوجي أم فردي", "Even or Odd")
+            task: ("اقرأ عدداً صحيحاً، واعرض «زوجي» أو «فردي».", "Read a whole number and show “even” or “odd”.")
+            hints: [
+                ("العدد الزوجي يقبل القسمة على 2 بلا باقٍ.", "An even number divides by 2 with nothing left over.")
+                ("‏mod تعطي باقي القسمة، مثل: 7 mod 2 يساوي 1.", "mod gives the remainder: 7 mod 2 is 1.")
+                ("استخدم شكل شرط يقارن باقي القسمة على 2 بالصفر، وضع إخراجاً في كل طريق.", "Use an If shape that compares the remainder with 0, and put an Output on each side.")
+            ]
+            trials: [
+                Trial { given: ["4"], word: "زوجي|even", never: "فردي|odd" }, Trial { given: ["7"], word: "فردي|odd", never: "زوجي|even" }
+                Trial { given: ["0"], word: "زوجي|even", never: "فردي|odd" }, Trial { given: ["101"], word: "فردي|odd", never: "زوجي|even" }
+            ]
+        }
+        Lesson {
+            key: "pass", title: ("ناجح أم راسب", "Pass or Fail")
+            task: ("اقرأ درجة من 100، واعرض «ناجح» إذا كانت 60 أو أكثر، وإلا فاعرض «راسب».", "Read a grade out of 100. Show “pass” for 60 or more, and “fail” otherwise.")
+            hints: [
+                ("تحتاج شكل شرط له طريقان: نعم ولا.", "You need an If shape with two paths: yes and no.")
+                ("ماذا يحدث عند 60 بالضبط؟ اقرأ المطلوب مرة أخرى.", "What should happen at exactly 60? Read the task again.")
+                ("العلامة >= تعني أكبر من أو يساوي.", ">= means greater than or equal to.")
+            ]
+            trials: [
+                Trial { given: ["75"], word: "ناجح|pass", never: "راسب|fail" }, Trial { given: ["60"], word: "ناجح|pass", never: "راسب|fail" }
+                Trial { given: ["59"], word: "راسب|fail", never: "ناجح|pass" }, Trial { given: ["0"], word: "راسب|fail", never: "ناجح|pass" }
+            ]
+        }
+        Lesson {
+            key: "larger", title: ("الأكبر من عددين", "Larger of Two")
+            task: ("اقرأ عددين صحيحين، واعرض الأكبر منهما. إذا تساويا فاعرض أحدهما مرة واحدة.", "Read two whole numbers and show the larger. If they’re equal, show either one once.")
+            hints: [
+                ("قارن العددين بشكل شرط.", "Compare the two numbers with an If shape.")
+                ("في طريق «نعم» اعرض الأول، وفي طريق «لا» اعرض الثاني.", "Show the first on the yes side and the second on the no side.")
+                ("إذا كان a > b خطأ فإما أن b أكبر أو أنهما متساويان، وعرض b صحيح في الحالتين.", "If a > b is false, b is larger or they’re equal. Showing b is right either way.")
+            ]
+            trials: [
+                Trial { given: ["3", "9"], nums: [9.0] }, Trial { given: ["12", "5"], nums: [12.0] }
+                Trial { given: ["-4", "-9"], nums: [-4.0] }, Trial { given: ["6", "6"], nums: [6.0] }
+            ]
+        }
+        Lesson {
+            key: "count", title: ("العدّ من 1 إلى ن", "Count from 1 to N")
+            task: ("اقرأ عدداً موجباً، ثم اعرض كل الأعداد من 1 إليه بالترتيب.", "Read a positive number, then show every number from 1 up to it, in order.")
+            hints: [
+                ("التكرار يحتاج حلقة. أي شكل يعدّ من رقم إلى رقم؟", "Repeating needs a loop. Which shape counts from one number to another?")
+                ("شكل «لكل» يحتاج متغيراً للعدّ، فعرّفه أولاً.", "A For shape needs a counting variable, so declare one first.")
+                ("ابدأ العدّ من 1، وانتهِ عند العدد الذي قرأته، وضع الإخراج داخل الحلقة.", "Count from 1 to the number you read, with the Output inside the loop.")
+            ]
+            trials: [
+                Trial { given: ["5"], nums: [1.0, 2.0, 3.0, 4.0, 5.0] }, Trial { given: ["1"], nums: [1.0] }
+                Trial { given: ["8"], nums: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] }
+            ]
+        }
+        Lesson {
+            key: "sum", title: ("مجموع الأعداد", "Sum of Numbers")
+            task: ("اقرأ عدداً، ثم اعرض مجموع الأعداد من 1 إليه. مثلاً: 4 تعطي 10. وللصفر اعرض 0.", "Read a number, then show the sum from 1 up to it. For example, 4 gives 10. For zero, show 0.")
+            hints: [
+                ("تحتاج متغيراً يجمع النتيجة شيئاً فشيئاً. ما قيمته قبل البداية؟", "You need a variable that builds up the total. What is it before you start?")
+                ("ضع 0 في المجموع قبل الحلقة، وأضف إليه داخلها.", "Set the total to 0 before the loop, and add to it inside.")
+                ("داخل الحلقة: المجموع = المجموع + العدّاد. والإخراج بعد انتهاء الحلقة.", "Inside the loop: total = total + counter. Show it after the loop ends.")
+            ]
+            trials: [
+                Trial { given: ["4"], nums: [10.0] }, Trial { given: ["1"], nums: [1.0] }
+                Trial { given: ["100"], nums: [5050.0] }, Trial { given: ["0"], nums: [0.0] }
+            ]
+        }
+        Lesson {
+            key: "factorial", title: ("المضروب", "Factorial")
+            task: ("اقرأ عدداً، واعرض مضروبه: حاصل ضرب الأعداد من 1 إليه. مثلاً: 4 تعطي 24. ومضروب الصفر 1.", "Read a number and show its factorial: every number from 1 up to it, multiplied. For example, 4 gives 24. The factorial of zero is 1.")
+            hints: [
+                ("يشبه تمرين المجموع، لكن بالضرب.", "It’s like the sum exercise, but with multiplication.")
+                ("لو بدأ الناتج من 0 فسيبقى 0 دائماً. ما القيمة المناسبة للبداية؟", "If the result starts at 0, it stays 0. What should it start at?")
+                ("ابدأ الناتج من 1، وداخل الحلقة: الناتج = الناتج * العدّاد.", "Start the result at 1. Inside the loop: result = result * counter.")
+            ]
+            trials: [
+                Trial { given: ["4"], nums: [24.0] }, Trial { given: ["1"], nums: [1.0] }
+                Trial { given: ["0"], nums: [1.0] }, Trial { given: ["10"], nums: [3628800.0] }
+            ]
+        }
+        Lesson {
+            key: "largest", title: ("أكبر عدد من خمسة", "Largest of Five")
+            task: ("اقرأ خمسة أعداد صحيحة، واعرض أكبرها. قد تكون كلها سالبة.", "Read five whole numbers and show the largest. They might all be negative.")
+            hints: [
+                ("احتفظ بأكبر عدد رأيته حتى الآن، وقارن به كل عدد جديد.", "Keep the largest number seen so far, and compare each new one with it.")
+                ("لو بدأت بالأكبر = 0 فماذا يحدث مع -3 و -8؟", "If you start with largest = 0, what happens with -3 and -8?")
+                ("اقرأ العدد الأول واجعله الأكبر، ثم كرر أربع مرات: اقرأ عدداً، وإذا كان أكبر فاحفظه.", "Read the first number and call it the largest. Then repeat four times: read a number, and keep it if it’s larger.")
+            ]
+            trials: [
+                Trial { given: ["3", "9", "2", "7", "5"], nums: [9.0] }, Trial { given: ["-3", "-8", "-1", "-20", "-6"], nums: [-1.0] }
+                Trial { given: ["50", "4", "3", "2", "1"], nums: [50.0] }, Trial { given: ["1", "2", "3", "4", "10"], nums: [10.0] }
+            ]
+        }
+        Lesson {
+            key: "prime", title: ("هل العدد أولي؟", "Is It Prime?")
+            task: ("اقرأ عدداً موجباً، واعرض «نعم» إذا كان أولياً، و«لا» إذا لم يكن. الأولي أكبر من 1 ولا يقبل القسمة إلا على نفسه وعلى 1.", "Read a positive number. Show “yes” if it’s prime and “no” if it isn’t. A prime is greater than 1 and divides only by itself and 1.")
+            hints: [
+                ("جرّب قسمة العدد على كل الأعداد من 2 إلى ما قبله.", "Try dividing it by every number from 2 up to the one before it.")
+                ("احفظ عدد مرات القسمة بلا باقٍ في متغير، ولا تعرض الجواب إلا بعد الحلقة.", "Count how many divide with no remainder, and show the answer only after the loop.")
+                ("العدد أولي إذا كان أكبر من 1 وبقي المتغير صفراً. اربط الشرطين بكلمة and.", "It’s prime if it’s greater than 1 and the count is still zero. Join the two conditions with and.")
+            ]
+            trials: [
+                Trial { given: ["7"], word: "نعم|yes", never: "لا|no" }, Trial { given: ["9"], word: "لا|no", never: "نعم|yes" }
+                Trial { given: ["2"], word: "نعم|yes", never: "لا|no" }, Trial { given: ["1"], word: "لا|no", never: "نعم|yes" }
+                Trial { given: ["97"], word: "نعم|yes", never: "لا|no" }
+            ]
+        }
+    ]
+}
+
+/// The exercise a saved chart belongs to.
+pub fn lesson_of(p: Program) -> Option<u64> {
+    if !p.about.starts_with(LESSON_MARK) { return .None }
+    let key = p.about[LESSON_MARK.len()..].clone()
+    let all = lessons()
+    for i in 0..all.len() { if all[i].key == key { return .Some(i) } }
+    .None
+}
+
+pub fn Lesson.start(l: Lesson, lang: Speech) -> Program {
+    let p = Program.blank()
+    p.title = l.name(lang)
+    p.about = "$LESSON_MARK${l.key}"
+    p
+}
+
+/// Numbers standing on their own in shown text; the 1 in `x1` doesn't count.
+pub fn numbers_in(text: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let cs: Vec<u32> = []
+    for c in plain_digits(text).chars() { let u: u32 = c; cs.push(u) }
+    let i: u64 = 0
+    while i < cs.len() {
+        let c = cs[i]
+        if letter(c) { while i < cs.len() && (letter(cs[i]) || digit(cs[i]) is .Some(_)) { i += 1 }; continue }
+        if digit(c) is .None { i += 1; continue }
+        let word = if i > 0 && cs[i - 1] == '-' && (i == 1 || digit(cs[i - 2]) is .None) { "-" } else { "" }
+        while i < cs.len() && (digit(cs[i]) is .Some(_) || (cs[i] == '.' && i + 1 < cs.len() && digit(cs[i + 1]) is .Some(_))) { word.push_scalar(cs[i]); i += 1 }
+        let x = std.num.parse_f64(word) catch { _ => continue }
+        out.push(x)
+    }
+    out
+}
+
+/// Spelling differences a learner shouldn't lose marks for.
+priv fn plain_word(s: str) -> str {
+    let out = ""
+    for c in std.text.ascii_lower_str(s).chars() {
+        let u: u32 = c
+        if u >= 0x64B && u <= 0x652 { continue }
+        if u == 0x623 || u == 0x625 || u == 0x622 { out.push_scalar(0x627) }
+        else if u == 0x649 { out.push_scalar(0x64A) }
+        else if u == 0x629 { out.push_scalar(0x647) }
+        else { out.push_char(c) }
+    }
+    out
+}
+
+/// Whether any of the `|`-separated words appears whole.
+priv fn has_word(text: str, any: str) -> bool {
+    let wanted: Vec<str> = [plain_word(w) for w in any.split("|")]
+    let word = ""
+    for c in "${plain_word(text)} ".chars() {
+        let u: u32 = c
+        if letter(u) { word.push_char(c); continue }
+        for w in wanted { if w == word { return true } }
+        word = ""
+    }
+    false
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() <= 0.006 }
+
+priv fn Trial.passes(t: Trial, text: str) -> bool {
+    if !t.word.is_empty() { return has_word(text, t.word) && !has_word(text, t.never) }
+    let got = numbers_in(text)
+    if got.len() < t.nums.len() { return false }
+    let extra = got.len() - t.nums.len()
+    for i in 0..t.nums.len() { if !near(got[extra + i], t.nums[i]) { return false } }
+    // Repeating what was typed in, as in "5 × 3 = 15", is fine. Any other number isn't part of the answer.
+    for i in 0..extra {
+        let known = false
+        for g in t.given { let x = std.num.parse_f64(g) catch { _ => std.f64.NAN }; if near(x, got[i]) { known = true } }
+        if !known { return false }
+    }
+    true
+}
+
+priv fn Trial.wanted(t: Trial, lang: Speech) -> str {
+    if !t.word.is_empty() { let both = t.word.split("|"); return if lang == .Arabic { both[0].clone() } else { both[1].clone() } }
+    let parts: Vec<str> = []
+    for x in t.nums {
+        let s = ""
+        if x.trunc() == x { s = real_text(x) } else { s.push_f64(x, 2) }
+        parts.push(s)
+    }
+    std.text.join(parts, " ")
+}
+
+/// Runs the chart on every trial, as if someone typed the answers.
+pub fn grade(code: Code, l: Lesson, lang: Speech) -> Vec<Verdict> {
+    let ar = lang == .Arabic
+    let out: Vec<Verdict> = []
+    for t in l.trials {
+        let vm = Vm.start(code, 7)
+        let next: u64 = 0
+        let why = ""
+        let left = TRIAL_STEPS
+        while why.is_empty() {
+            if left == 0 { why = if ar { "لم ينته التنفيذ. تأكد أن شرط الحلقة يصير خطأ في النهاية." } else { "The run never ended. Make sure the loop’s condition turns false at some point." }; break }
+            vm.run(code, 1000)
+            left -= 1000
+            match vm.status {
+                .Done => break
+                .Failed(p) => why = p.show(lang)
+                .Waiting(_) => {
+                    if next >= t.given.len() { why = if ar { "المخطط يطلب قيماً أكثر من المطلوب." } else { "The chart asks for more values than the task gives." }; break }
+                    vm.answer(code, t.given[next]) catch { p => why = p.show(lang) }
+                    next += 1
+                }
+                _ => {}
+            }
+        }
+        let text = ""
+        for line in vm.lines {
+            if line.mine { text = ""; continue }
+            text.push(line.text)
+            text.push(" ")
+        }
+        if why.is_empty() && next < t.given.len() { why = if ar { "المخطط لم يقرأ كل القيم المعطاة." } else { "The chart didn’t read every value the task gives." } }
+        let ok = why.is_empty() && t.passes(text)
+        out.push(Verdict { ok, given: std.text.join(t.given, if ar { "، " } else { ", " }), want: t.wanted(lang), got: text.trim(), why })
+    }
+    out
+}

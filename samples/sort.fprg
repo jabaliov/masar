@@ -1,0 +1,14 @@
+<flowgorithm fileversion="4.2"><attributes><attribute name="name" value="الترتيب الفقاعي"/></attributes>
+<function name="Main" type="None" variable=""><parameters/><body>
+<declare name="numbers" type="Integer" array="True" size="6"/><declare name="i" type="Integer" array="False" size=""/>
+<assign variable="numbers[0]" expression="42"/><assign variable="numbers[1]" expression="7"/><assign variable="numbers[2]" expression="19"/>
+<assign variable="numbers[3]" expression="3"/><assign variable="numbers[4]" expression="88"/><assign variable="numbers[5]" expression="15"/>
+<call expression="sort(numbers)"/>
+<for variable="i" start="0" end="Size(numbers) - 1" direction="inc" step="1"><output expression="numbers[i] &amp; &quot; &quot;" newline="False"/></for>
+</body></function>
+<function name="sort" type="None" variable=""><parameters><parameter name="list" type="Integer" array="True"/></parameters><body>
+<declare name="i, temp" type="Integer" array="False" size=""/><declare name="swapped" type="Boolean" array="False" size=""/>
+<do expression="swapped"><assign variable="swapped" expression="false"/>
+<for variable="i" start="0" end="Size(list) - 2" direction="inc" step="1">
+<if expression="list[i] &gt; list[i + 1]"><then><assign variable="temp" expression="list[i]"/><assign variable="list[i]" expression="list[i + 1]"/><assign variable="list[i + 1]" expression="temp"/><assign variable="swapped" expression="true"/></then><else/></if></for></do>
+</body></function></flowgorithm>

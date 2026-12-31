@@ -1,0 +1,223 @@
+namespace masar
+
+/// A small chart written as text: one shape per line, two spaces per level.
+fn sketch(src: str) -> Program {
+    let p = Program.blank()
+    let lines: Vec<str> = []
+    for x in src.split("\n") { if !x.trim().is_empty() { lines.push(x.clone()) } }
+    let at: u64 = 0
+    p.funcs[0].body = sketch_block(mut p, lines, mut at, 0)
+    p
+}
+
+fn depth(s: str) -> u64 { (s.len() - s.trim_start().len()) / 2 }
+
+fn sketch_block(mut p: Program, lines: Vec<str>, mut at: u64, level: u64) -> Vec<Stmt> {
+    let out: Vec<Stmt> = []
+    while at < lines.len() && depth(lines[at]) == level {
+        let line = lines[at].trim()
+        if line == "else" { break }
+        at += 1
+        let word = line.split(" ")[0]
+        let rest = line[word.len()..].trim()
+        let bits: Vec<str> = [x.trim() for x in rest.split(";")]
+        let kind: Kind = match word {
+            "int" | "real" => .Declare, "set" => .Assign, "in" => .Input, "out" => .Output, "if" => .If, "while" => .While, "for" => .For, _ => .Comment
+        }
+        let s = p.make(kind)
+        s.a = bits[0].clone()
+        if bits.len() > 1 { s.b = bits[1].clone() }
+        if bits.len() > 2 { s.c = bits[2].clone() }
+        if word == "real" { s.ty = .Real }
+        if word == "int" { s.ty = .Integer }
+        s.body = sketch_block(mut p, lines, mut at, level + 1)
+        if at < lines.len() && lines[at].trim() == "else" && depth(lines[at]) == level { at += 1; s.other = sketch_block(mut p, lines, mut at, level + 1) }
+        out.push(s)
+    }
+    out
+}
+
+fn score(key: str, src: str) -> (u64, u64) {
+    let p = sketch(src)
+    let code = compile(p)
+    for i in code.issues { dbg(i.why.show(.English)) }
+    assert code.issues.is_empty()
+    for l in lessons() {
+        if l.key != key { continue }
+        let good: u64 = 0
+        let all = grade(code, l, .Arabic)
+        for x in all { if x.ok { good += 1 } }
+        return (good, all.len())
+    }
+    (0, 0)
+}
+
+test "a right answer passes every exercise" {
+    let answers: Vec<(str, str)> = [
+        ("area", "int a, b\nin a\nin b\nout \"المساحة = \" & a * b")
+        ("average", "real a, b, c\nin a\nin b\nin c\nout (a + b + c) / 3")
+        ("even", "int n\nin n\nif n mod 2 == 0\n  out \"زوجي\"\nelse\n  out \"فردي\"")
+        ("pass", "int n\nin n\nif n >= 60\n  out \"Pass\"\nelse\n  out \"Fail\"")
+        ("larger", "int a, b\nin a\nin b\nif a > b\n  out a\nelse\n  out b")
+        ("count", "int n, i\nin n\nfor i; 1; n\n  out i")
+        ("sum", "int n, i, s\nin n\nset s; 0\nfor i; 1; n\n  set s; s + i\nout s")
+        ("factorial", "int n, i, s\nin n\nset s; 1\nfor i; 1; n\n  set s; s * i\nout n & \"! = \" & s")
+        ("largest", "int n, i, m\nin m\nfor i; 2; 5\n  in n\n  if n > m\n    set m; n\nout m")
+        ("prime", "int n, i, c\nin n\nset c; 0\nfor i; 2; n - 1\n  if n mod i == 0\n    set c; c + 1\nif n > 1 and c == 0\n  out \"نعم\"\nelse\n  out \"لا\"")
+    ]
+    assert answers.len() == lessons().len()
+    for i in 0..answers.len() {
+        assert lessons()[i].key == answers[i].0
+        let (good, all) = score(answers[i].0, answers[i].1)
+        assert good == all && all >= 3
+    }
+}
+
+test "a likely mistake fails every exercise" {
+    let wrong: Vec<(str, str)> = [
+        ("area", "int a, b\nin a\nin b\nout a + b")
+        ("average", "real a, b, c\nin a\nin b\nin c\nout a + b + c / 3")
+        ("even", "int n\nin n\nout \"زوجي أو فردي\"")
+        ("pass", "int n\nin n\nif n > 60\n  out \"ناجح\"\nelse\n  out \"راسب\"")
+        ("larger", "int a, b\nin a\nin b\nif a > b\n  out a\nif b > a\n  out b")
+        ("count", "int n, i\nin n\nfor i; 0; n\n  out i")
+        ("sum", "int n, i, s\nin n\nset s; 1\nfor i; 1; n\n  set s; s + i\nout s")
+        ("factorial", "int n, i, s\nin n\nset s; 0\nfor i; 1; n\n  set s; s * i\nout s")
+        ("largest", "int n, i, m\nset m; 0\nfor i; 1; 5\n  in n\n  if n > m\n    set m; n\nout m")
+        ("prime", "int n, i, c\nin n\nset c; 0\nfor i; 2; n - 1\n  if n mod i == 0\n    set c; c + 1\nif c == 0\n  out \"نعم\"\nelse\n  out \"لا\"")
+    ]
+    for w in wrong {
+        let (good, all) = score(w.0, w.1)
+        assert good < all
+    }
+    assert score("largest", wrong[8].1).0 == 3
+    assert score("prime", wrong[9].1).0 == 4
+    assert score("pass", wrong[3].1).0 == 3
+}
+
+test "grading survives endless loops, missing input and extra input" {
+    let l = lessons()[6].clone()
+    let endless = grade(compile(sketch("int n\nin n\nwhile true\n  set n; 1")), l, .Arabic)
+    assert !endless[0].ok && endless[0].why.contains("لم ينته")
+    let none = grade(compile(sketch("out 10")), l, .English)
+    assert !none[0].ok && none[0].why.contains("read every value")
+    let more = grade(compile(sketch("int n, m\nin n\nin m\nout 10")), l, .English)
+    assert !more[0].ok && more[0].why.contains("more values")
+}
+
+test "words are matched whole and numbers are read out of sentences" {
+    assert has_word("العدد زوجيّ.", "زوجي|even") && has_word("It is EVEN!", "زوجي|even")
+    assert !has_word("unevenly", "زوجي|even")
+    assert numbers_in("x1 = -4 and 2.5, ٣") == [-4.0, 2.5, 3.0]
+    assert numbers_in("10 - 4") == [10.0, 4.0]
+}
+
+test "an exercise is still an exercise after saving" {
+    let p = lessons()[2].start(.Arabic)
+    let q = load(save(p))?
+    assert lesson_of(q) == .Some(2)
+    assert lesson_of(Program.blank()) is .None
+}
+
+fn story(src: str, answers: Vec<str>, lang: Speech = .Arabic) -> Vec<str> {
+    let a = App.new()
+    a.lang = lang
+    let cmds = ui.Cmds.new<Msg>()
+    a.open(sketch(src), "")
+    let out: Vec<str> = []
+    let next: u64 = 0
+    for _ in 0..40 {
+        if a.vm is .Some(vm) { if vm.status is .Done | .Failed(_) { break } }
+        if a.waiting() { update(mut a, .Typed(answers[next].clone()), mut cmds); update(mut a, .Answer, mut cmds); next += 1 }
+        else { update(mut a, .Step, mut cmds) }
+        let s = a.story().replace("\u{2066}", "").replace("\u{2069}", "")
+        if !s.is_empty() { out.push(s) }
+    }
+    out
+}
+
+test "each step is explained with the values it used" {
+    let s = story("int x\nset x; 3\nif x > 5\n  out x\nelse\n  set x; x + 1", [])
+    for x in s { dbg(x.clone()) }
+    assert s.contains("وضعنا 3 في x.")
+    assert s.contains("الشرط x > 5 خطأ لأن x = 3، فذهبنا إلى «لا».")
+    assert s.contains("حسبنا x + 1 فكان الناتج 4 لأن x = 3، ووضعناه في x.")
+    let e = story("int i, n\nin n\nfor i; 1; n\n  out i", ["1"], .English)
+    for x in e { dbg(x.clone()) }
+    assert e.contains("The value you typed, 1, went into n.")
+    assert e.contains("The counter i = 1 hasn’t passed 1, so we went into the loop.")
+    assert e.contains("The counter i = 2 has passed 1, so we left the loop.")
+}
+
+test "the trace records changes and forgets them when stepping back" {
+    let a = App.new()
+    let cmds = ui.Cmds.new<Msg>()
+    a.open(sketch("int x, y\nset x; 1\nset y; x + 1\nset x; 5"), "")
+    for _ in 0..5 { update(mut a, .Step, mut cmds) }
+    assert a.rows.len() == 3
+    assert a.rows[1].cells == ["1", "2"] && a.rows[1].hot == [false, true]
+    assert a.rows[2].cells == ["5", "2"] && a.rows[2].hot == [true, false]
+    update(mut a, .Back, mut cmds)
+    assert a.rows.len() == 2
+    update(mut a, .Step, mut cmds)
+    assert a.rows.len() == 3
+}
+
+test "a loop's counter gets a row of its own" {
+    let a = App.new()
+    let cmds = ui.Cmds.new<Msg>()
+    a.open(sketch("int i, s\nset s; 0\nfor i; 1; 2\n  set s; s + i"), "")
+    for _ in 0..8 { update(mut a, .Step, mut cmds) }
+    let loop_id = a.program.funcs[0].body[2].id
+    assert [r.cells.clone() for r in a.rows] == [["", "0"], ["1", "0"], ["1", "1"], ["2", "1"], ["2", "3"], ["3", "3"]]
+    assert a.rows[1].id == loop_id && a.rows[3].id == loop_id && a.rows[2].id != loop_id
+}
+
+test "every line of code points at the shape that wrote it" {
+    let p = sketch("int x\nset x; 3\nif x > 5\n  out x\nelse\n  set x; x + 1\nwhile x < 9\n  set x; x + 1")
+    let code = compile(p)
+    let ids: Vec<u64> = [s.id for s in p.funcs[0].body]
+    for t in TARGETS {
+        let made = listing(p, code, t, .English)
+        let lines = made.text.lines()
+        assert made.text == generate(p, code, t, .English)
+        assert made.marks.len() >= lines.len() - 1
+        for id in ids { assert made.marks.contains(id) || (t == .Python && id == ids[0]) }
+        for i in 0..std.num.min(lines.len(), made.marks.len()) {
+            if lines[i].contains("> 5") { assert made.marks[i] == ids[2] }
+            if lines[i].contains("< 9") { assert made.marks[i] == ids[3] }
+        }
+    }
+}
+
+test "groups move, copy and refuse to go inside themselves" {
+    let p = sketch("int x\nset x; 1\nif x > 0\n  out 1\n  out 2\nout 3")
+    let body = p.funcs[0].body.clone()
+    let ids: Vec<u64> = [s.id for s in body]
+    let inner = body[2].body[1].id
+    assert span_of(body, ids[0], ids[2]) == .Some((Gap { at: 0 }, 3))
+    assert span_of(body, ids[1], inner) == .Some((Gap { at: 1 }, 2))
+    assert !move_to(mut body, Gap { at: 1 }, 2, Gap { owner: ids[2], at: 0 })
+    assert move_to(mut body, Gap { at: 0 }, 2, Gap { owner: ids[2], at: 1 })
+    assert [s.id for s in body] == [ids[2], ids[3]]
+    assert [s.id for s in body[0].body] == [p.funcs[0].body[2].body[0].id, ids[0], ids[1], inner]
+    assert move_to(mut body, Gap { owner: ids[2], at: 1 }, 2, Gap { at: 0 })
+    assert [s.id for s in body] == ids
+}
+
+test "a picture holds every shape and its text" {
+    let p = sketch("int x\nset x; 3\nif x > 5 and x < 9\n  out \"أهلاً & سهلاً\"")
+    let svg = picture(p.funcs[0], "عنوان <1>", .Arabic)
+    assert svg.contains("x &gt; 5 and x &lt; 9") && svg.contains("أهلاً &amp; سهلاً") && svg.contains("عنوان &lt;1&gt;")
+}
+
+test "Blood code copies texts, joins into one literal and types bare numbers" {
+    let p = sketch("int n\nint s, t\nset s; \"$5\"\nset t; s\nset n; 7\nout t & \" \" & n / 2 & (1 + 2)\nin n")
+    p.funcs[0].body[1].ty = .Text
+    let text = generate(p, compile(p), .Blood, .English)
+    for line in [
+        "    s = \"$$$$5\"", "    t = s.clone()", "    n = std.num.parse_i64(input()?.trim())?"
+        "    std.sys.Stdio.write_out(\"$${t} $${n.to_f64() / 2.0}$${1i64 + 2}\\n\")?"
+        "pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {"
+    ] { assert text.lines().contains(line) }
+}

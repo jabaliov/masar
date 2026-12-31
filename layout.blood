@@ -1,0 +1,231 @@
+/// Places a function's shapes, connectors and insertion points on a plane, in points at 100%.
+namespace masar
+
+pub struct Spot {
+    /// 0 for the Start and End ovals.
+    id: u64
+    kind: Kind
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    caption: str
+    text: str
+    /// Start or End.
+    cap: bool = false
+}
+
+@derive(Copy)
+pub struct Wire { x1: f32, y1: f32, x2: f32, y2: f32, arrow: bool = false }
+
+@derive(Copy)
+pub struct Plus { gap: Gap, x: f32, y: f32 }
+
+pub struct Note { text: str, x: f32, y: f32 }
+
+pub struct Chart {
+    spots: Vec<Spot> = []
+    wires: Vec<Wire> = []
+    plus: Vec<Plus> = []
+    tags: Vec<Note> = []
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+/// Room a list needs on each side of its axis, and its height.
+@derive(Copy)
+priv struct Room { l: f32, r: f32, h: f32 }
+
+const GAP: f32 = 46.0
+const SIDE: f32 = 26.0
+const CAP_W: f32 = 116.0
+const CAP_H: f32 = 40.0
+
+/// Close enough to size a shape without asking the text system.
+priv fn text_width(s: str) -> f32 {
+    let w: f32 = 0.0
+    for c in s.chars() {
+        let u: u32 = c
+        w += if u >= 0x3000 { 14.0 } else { 7.9 }
+    }
+    w
+}
+
+pub fn Stmt.caption(s: Stmt, lang: Speech) -> str { s.kind.label(lang) }
+
+pub fn Kind.label(k: Kind, lang: Speech) -> str {
+    match lang {
+        .Arabic => match k {
+            .Declare => "تعريف", .Assign => "إسناد", .Input => "إدخال", .Output => "إخراج", .If => "شرط", .While => "طالما"
+            .For => "لكل", .Do => "كرر طالما", .Call => "استدعاء", .Comment => "تعليق", .Break => "نقطة توقف"
+        }
+        .English => match k {
+            .Declare => "Declare", .Assign => "Assign", .Input => "Input", .Output => "Output", .If => "If", .While => "While"
+            .For => "For", .Do => "Do While", .Call => "Call", .Comment => "Comment", .Break => "Breakpoint"
+        }
+    }
+}
+
+/// The line inside a shape.
+pub fn Stmt.line(s: Stmt, lang: Speech) -> str {
+    match s.kind {
+        .Declare => {
+            let ty = s.ty.label(lang)
+            let what = if s.flag { "${s.a}[${s.b}]" } else { s.a.clone() }
+            if s.a.trim().is_empty() { "" } else { "$what : $ty" }
+        }
+        .Assign => if s.a.is_empty() && s.b.is_empty() { "" } else { "${s.a} = ${s.b}" }
+        .For => if s.a.trim().is_empty() { "" } else { "${s.a} = ${s.b} … ${s.c}${if s.d.trim() == "1" || s.d.trim().is_empty() { if s.flag { "  (−1)" } else { "" } } else if s.flag { "  (−${s.d})" } else { "  (+${s.d})" }}" }
+        .Break => ""
+        _ => s.a.clone()
+    }
+}
+
+priv fn size_of(s: Stmt, lang: Speech) -> (f32, f32) {
+    let text = text_width(s.line(lang))
+    match s.kind {
+        .If => (std.num.clamp(text + 96.0, 150.0, 380.0), 78.0)
+        .While | .For | .Do => (std.num.clamp(text + 64.0, 150.0, 360.0), 56.0)
+        .Break => (130.0, 34.0)
+        .Input | .Output => (std.num.clamp(text + 56.0, 140.0, 360.0), 56.0)
+        _ => (std.num.clamp(text + 36.0, 130.0, 340.0), 56.0)
+    }
+}
+
+priv fn room_of(list: Vec<Stmt>, lang: Speech) -> Room {
+    let out = Room { l: 20.0, r: 20.0, h: GAP }
+    for s in list {
+        let r = stmt_room(s, lang)
+        out.l = std.num.max(out.l, r.l)
+        out.r = std.num.max(out.r, r.r)
+        out.h += r.h + GAP
+    }
+    out
+}
+
+/// How far right of the axis a loop's body sits.
+priv fn body_shift(s: Stmt, lang: Speech, inner: Room) -> f32 {
+    let (w, _) = size_of(s, lang)
+    std.num.max(w / 2.0 + 34.0, inner.l + 52.0)
+}
+
+priv fn arms(s: Stmt, lang: Speech) -> (Room, Room, f32, f32) {
+    let yes = room_of(s.body, lang)
+    let no = room_of(s.other, lang)
+    let (w, _) = size_of(s, lang)
+    let right = std.num.max(w / 2.0 + 30.0, yes.l + 16.0)
+    let left = std.num.max(w / 2.0 + 30.0, no.r + 16.0)
+    (yes, no, right, left)
+}
+
+priv fn stmt_room(s: Stmt, lang: Speech) -> Room {
+    let (w, h) = size_of(s, lang)
+    let half = w / 2.0
+    match s.kind {
+        .If => {
+            let (yes, no, right, left) = arms(s, lang)
+            Room { l: left + no.l, r: right + yes.r, h: h + std.num.max(yes.h, no.h) + 10.0 }
+        }
+        .While | .For => {
+            let inner = room_of(s.body, lang)
+            Room { l: half, r: body_shift(s, lang, inner) + inner.r, h: h + inner.h + 22.0 }
+        }
+        .Do => {
+            let inner = room_of(s.body, lang)
+            Room { l: std.num.max(half, inner.l), r: std.num.max(half, inner.r) + SIDE, h: 14.0 + inner.h + h }
+        }
+        _ => Room { l: half, r: half, h }
+    }
+}
+
+priv fn Chart.wire(mut c: Chart, x1: f32, y1: f32, x2: f32, y2: f32, arrow: bool = false) { c.wires.push(Wire { x1, y1, x2, y2, arrow }) }
+
+/// Lays a list down the axis `x` from `y`, answering where it ends. `into` draws the last arrowhead.
+priv fn Chart.list(mut c: Chart, list: Vec<Stmt>, lang: Speech, x: f32, y: f32, owner: u64, arm: Arm, into: bool) -> f32 {
+    let at = y
+    for i in 0..list.len() {
+        c.wire(x, at, x, at + GAP, true)
+        c.plus.push(Plus { gap: Gap { owner, arm, at: i }, x, y: at + GAP / 2.0 - 3.0 })
+        at = c.stmt(list[i], lang, x, at + GAP)
+    }
+    c.wire(x, at, x, at + GAP, into)
+    c.plus.push(Plus { gap: Gap { owner, arm, at: list.len() }, x, y: at + GAP / 2.0 - 3.0 })
+    at + GAP
+}
+
+priv fn Chart.stmt(mut c: Chart, s: Stmt, lang: Speech, x: f32, y: f32) -> f32 {
+    let (w, h) = size_of(s, lang)
+    let spot = Spot { id: s.id, kind: s.kind, x: x - w / 2.0, y, w, h, caption: s.caption(lang), text: s.line(lang) }
+    let mid = y + h / 2.0
+    let yes = if lang == .Arabic { "نعم" } else { "Yes" }
+    let no = if lang == .Arabic { "لا" } else { "No" }
+    match s.kind {
+        .If => {
+            let (_, _, right, left) = arms(s, lang)
+            let xr = x + right
+            let xl = x - left
+            c.wire(x + w / 2.0, mid, xr, mid)
+            c.wire(xr, mid, xr, y + h)
+            c.wire(x - w / 2.0, mid, xl, mid)
+            c.wire(xl, mid, xl, y + h)
+            c.tags.push(Note { text: yes, x: x + w / 2.0 + 4.0, y: mid - 20.0 })
+            c.tags.push(Note { text: no, x: x - w / 2.0 - 34.0, y: mid - 20.0 })
+            let a = c.list(s.body, lang, xr, y + h, s.id, .Body, false)
+            let b = c.list(s.other, lang, xl, y + h, s.id, .Other, false)
+            let end = std.num.max(a, b) + 10.0
+            c.wire(xr, a, xr, end)
+            c.wire(xl, b, xl, end)
+            c.wire(xl, end, xr, end)
+            c.spots.push(spot)
+            end
+        }
+        .While | .For => {
+            let inner = room_of(s.body, lang)
+            let bx = x + body_shift(s, lang, inner)
+            c.wire(x + w / 2.0, mid, bx, mid)
+            c.wire(bx, mid, bx, y + h)
+            c.tags.push(Note { text: yes, x: x + w / 2.0 + 4.0, y: mid - 20.0 })
+            c.tags.push(Note { text: no, x: x - 34.0, y: y + h + 2.0 })
+            let end = c.list(s.body, lang, bx, y + h, s.id, .Body, false)
+            c.wire(bx, end, x + 24.0, end)
+            c.wire(x + 24.0, end, x + 24.0, y + h, true)
+            c.wire(x, y + h, x, end + 22.0)
+            c.spots.push(spot)
+            end + 22.0
+        }
+        .Do => {
+            let inner = room_of(s.body, lang)
+            let side = x + std.num.max(w / 2.0, inner.r) + SIDE - 8.0
+            c.wire(x, y, x, y + 14.0)
+            let top = c.list(s.body, lang, x, y + 14.0, s.id, .Body, true)
+            let m = top + h / 2.0
+            c.wire(x + w / 2.0, m, side, m)
+            c.wire(side, m, side, y + 7.0)
+            c.wire(side, y + 7.0, x, y + 7.0, true)
+            c.tags.push(Note { text: yes, x: x + w / 2.0 + 2.0, y: m - 20.0 })
+            c.spots.push(Spot { y: top, ..spot })
+            top + h
+        }
+        _ => { c.spots.push(spot); y + h }
+    }
+}
+
+pub fn chart_of(f: Func, lang: Speech) -> Chart {
+    let c = Chart {}
+    let room = room_of(f.body, lang)
+    let l = std.num.max(room.l, CAP_W / 2.0) + 24.0
+    let r = std.num.max(room.r, CAP_W / 2.0) + 24.0
+    let ar = lang == .Arabic
+    let top: f32 = 20.0
+    let main = same(f.name, "Main")
+    let start = if main { if ar { "البداية" } else { "Start" } } else { "${f.name}(${std.text.join([p.name.clone() for p in f.params], ", ")})" }
+    let sw = std.num.max(CAP_W, text_width(start) + 40.0)
+    c.spots.push(Spot { id: 0, kind: .Comment, x: l - sw / 2.0, y: top, w: sw, h: CAP_H, caption: "", text: start, cap: true })
+    let end = c.list(f.body, lang, l, top + CAP_H, 0, .Body, true)
+    let stop = if f.ret is .Some(_) { if ar { "أرجع ${f.ret_var}" } else { "Return ${f.ret_var}" } } else if ar { "النهاية" } else { "End" }
+    let ew = std.num.max(CAP_W, text_width(stop) + 40.0)
+    c.spots.push(Spot { id: 0, kind: .Comment, x: l - ew / 2.0, y: end, w: ew, h: CAP_H, caption: "", text: stop, cap: true })
+    c.w = l + r
+    c.h = end + CAP_H + 24.0
+    c
+}

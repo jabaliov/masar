@@ -1,0 +1,179 @@
+/// Masar: flowcharts that run.
+namespace masar
+
+@derive(Copy, Eq, Show)
+enum Win { Main }
+
+priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>) {
+    let name = if !a.program.title.trim().is_empty() { a.program.title.clone() } else { a.say("بدون عنوان", "Untitled") }
+    sh.window_with(.Main, "${if a.dirty { "• " } else { "" }}$name — ${a.say("مسار", "Masar")}", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1240.0, h: 800.0 }, min: .Some(ui.Size { w: 1040.0, h: 600.0 }), toolbar: .Unified {} }
+        theme: if a.dark { .Dark } else { .Light }, capacity: 6000
+    })
+    sh.on_close(.Ask(.Quit))
+    sh.on_quit(.Ask(.Quit))
+    if a.inbox >= 0 { sh.fd(a.inbox, .Arrived) }
+    if a.playing && !a.waiting() { sh.every("run", std.time.millis(a.pace.delay().to_i64()), .Tick) }
+}
+
+const PREFS: str = "io.github.jabaliov.masar"
+
+/// A Mac setting, or empty when it was never set.
+priv fn setting(domain: str, key: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/defaults")
+    cmd.args = ["read", domain.clone(), key.clone()]
+    // `defaults` exits with an error for a setting nobody has set yet.
+    let out = std.sys.Process.run(cmd) catch { _ => { return "" } }
+    out.stdout.trim()
+}
+
+priv fn keep(key: str, value: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/defaults")
+    cmd.args = ["write", PREFS, key.clone(), value.clone()]
+    // Forgetting a preference must never get in the way of the chart.
+    let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}
+
+/// Whether the Mac's first language is Arabic, from the list `defaults` prints one to a line.
+fn mac_speaks_arabic(languages: str) -> bool {
+    for l in languages.lines() {
+        let one = l.trim().replace("\"", "")
+        if one.is_empty() || one == "(" { continue }
+        return one.starts_with("ar")
+    }
+    false
+}
+
+/// The appearance and language chosen last time; the Mac's own before that.
+priv fn restore(mut a: App) needs { std.sys.Process } {
+    let look = setting(PREFS, "look")
+    a.dark = if look.is_empty() { setting("-g", "AppleInterfaceStyle") == "Dark" } else { look == "dark" }
+    let spoken = setting(PREFS, "language")
+    let arabic = if spoken.is_empty() { mac_speaks_arabic(setting("-g", "AppleLanguages")) } else { spoken == "ar" }
+    a.lang = if arabic { .Arabic } else { .English }
+    let known = [l.key.clone() for l in lessons()]
+    for key in setting(PREFS, "solved").split(",") { if known.contains(key) && !a.solved.contains(key) { a.solved.push(key.clone()) } }
+}
+
+priv fn read(mut a: App, path: str) needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { _ => { a.notice = a.say("تعذر فتح الملف.", "The file couldn’t be opened."); return } }
+    let p = load(bytes) catch { e => { a.notice = e.message(a.lang); return } }
+    a.open(p, path)
+}
+
+/// Whether the chart is safely on disk afterwards.
+priv fn write(mut a: App, elsewhere: bool) -> bool needs { std.sys.Fs, ui.desktop.Host } {
+    let path = a.path.clone()
+    if elsewhere || path.is_empty() {
+        let name = if a.program.title.trim().is_empty() { a.say("مخطط", "Flowchart") } else { a.program.title.replace("/", "-") }
+        let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("$name.fprg"), allowed_extensions: ["fprg"] }) catch { _ => { a.notice = a.say("تعذر فتح نافذة الحفظ.", "The save window couldn’t be opened."); .None } }
+        let .Some(chosen) = picked else { return false }
+        path = chosen
+    }
+    std.sys.Fs.write_atomic(path, save(a.program)) catch { _ => { a.notice = a.say("تعذر حفظ الملف. جرّب مكاناً آخر.", "The file couldn’t be saved. Try another place."); return false } }
+    a.path = path
+    a.dirty = false
+    true
+}
+
+/// Saves the chart as a picture of the function on screen, or as a document with a page per function.
+priv fn export(mut a: App, pdf: bool) needs { ui.desktop.Host, Bridge } {
+    let title = a.program.title.trim()
+    let name = if title.is_empty() { a.say("مخطط", "Flowchart") } else { title.replace("/", "-") }
+    let kind = if pdf { "pdf" } else { "png" }
+    let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("$name.$kind"), allowed_extensions: [kind] }) catch { _ => { a.notice = a.say("تعذر فتح نافذة الحفظ.", "The save window couldn’t be opened."); .None } }
+    let .Some(path) = picked else { return }
+    let data: Vec<u8> = []
+    if pdf { data = pages(a.program, a.lang) }
+    else {
+        data = std.bytes.of_str(picture(a.program.funcs[a.func], if a.func == 0 { title } else { "" }, a.lang))
+        data.push(0)
+    }
+    let failed = Bridge.draw(data, std.bytes.of_str(path), if pdf { 1 } else { 0 })
+    a.notice = if failed == 0 { a.say("حُفظ المخطط.", "The flowchart was saved.") } else { a.say("تعذر حفظ المخطط. جرّب مكاناً آخر.", "The flowchart couldn’t be saved. Try another place.") }
+}
+
+/// Opens the file Finder handed over, if there is one.
+priv fn receive(mut a: App) needs { std.sys.Fs, Bridge } {
+    let room: Vec<u8> = Vec.filled(4096, 0)
+    let n = Bridge.take(mut room)
+    if n <= 0 { return }
+    let path = std.text.from_utf8(room.slice(0, n.to_u64())) catch { _ => return }
+    read(mut a, path)
+}
+
+priv fn reveal(mut r: ui.app.Runner<Win, Msg>, a: App, id: u64) {
+    let now = r.now_ns()
+    let .Some(ix) = r.find_slot(.Main) else { return }
+    let leased = r.take_slot(ix)
+    if move leased is .Some(slot) {
+        defer r.restore_slot(ix, move slot)
+        let tall = if slot.session.scene.rect_of(chart_id()) is .Some(b) { b.h } else { slot.session.scene.slab.v.vp().h - 102.0 }
+        let by = a.nudge(id, slot.session.scene.slab.v.vp().w, tall, slot.session.scene.scroll_of(chart_id()))
+        let most = std.num.max(chart_of(a.program.funcs[a.func], a.lang).h * a.scale(chart_of(a.program.funcs[a.func], a.lang), slot.session.scene.slab.v.vp().w) - tall, 0.0)
+        if by != 0.0 { let _ = slot.session.scene.eph.scroll_by(chart_id(), by, most, now) }
+        // The matching line of code follows along.
+        let line = a.line_of(id)
+        if a.panel != .Source || line is .None { return }
+        let row = source_id().child("in").index(line ?? 0)
+        let .Some(shown) = slot.session.scene.rect_of(source_id()) else { return }
+        let .Some(b) = slot.session.scene.rect_of(row) else { return }
+        let .Some(whole) = slot.session.scene.rect_of(source_id().child("in")) else { return }
+        if b.y < shown.y + 10.0 || b.y + b.h > shown.y + shown.h - 10.0 {
+            let _ = slot.session.scene.eph.scroll_by(source_id(), b.y - shown.y - shown.h / 3.0, std.num.max(whole.h - shown.h, 0.0), now)
+        }
+    }
+    r.invalidate_all()
+}
+
+priv fn window(mut a: App) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, Bridge } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    a.inbox = Bridge.inbox()
+    let was = (a.dark, a.lang)
+    let solved = a.solved.len()
+    let shown: (u64, u64) = (0, 0)
+    while r.next(mut a, shell, { _, s, mut v => draw(s, mut v) }, update) {
+        // Keep the shape in question on screen as a run moves or a mistake is picked.
+        let here = (a.func, if a.vm is .Some(_) { a.current() } else if a.sel is .Shape(id) { id } else { 0 })
+        if here != shown {
+            shown = here
+            if here.1 != 0 { reveal(mut r, a, here.1) }
+        }
+        if a.dark != was.0 { keep("look", if a.dark { "dark" } else { "light" }) }
+        if a.lang != was.1 { keep("language", if a.lang == .English { "en" } else { "ar" }) }
+        was = (a.dark, a.lang)
+        if a.solved.len() != solved { solved = a.solved.len(); keep("solved", std.text.join(a.solved, ",")) }
+        let want = std.mem.replace(mut a.want, .Nothing)
+        match want {
+            .Nothing => continue
+            .Open => {
+                let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { allowed_extensions: ["fprg"] }) catch { _ => { a.notice = a.say("تعذر فتح نافذة اختيار الملف.", "The file window couldn’t be opened."); .None } }
+                if picked is .Some(paths) { if paths.len() > 0 { read(mut a, paths[0]) } }
+            }
+            .Arrived => receive(mut a)
+            .Picture => export(mut a, false)
+            .Pages => export(mut a, true)
+            .Save => { let _ = write(mut a, false) }
+            .SaveAs => { let _ = write(mut a, true) }
+            .SaveThen(then) => if write(mut a, false) { let _ = r.send(mut a, .Main, .Go(then), update) }
+            .Copy => {
+                let text = generate(a.program, a.code, a.target, a.lang)
+                let _ = r.with_window(.Main) { mut sh => let _ = sh.clipboard_write(text) }
+            }
+        }
+        r.invalidate_all()
+        r.wake_now()
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0].starts_with("--") { provide { Bridge } { return command_line(args)? } }
+    let a = App.new()
+    restore(mut a)
+    if args.len() > 0 { read(mut a, args[0]) }
+    provide { ui.WindowHost, Bridge, ui.desktop.DesktopSys, ui.desktop.Host.Live } { window(mut a) }
+}

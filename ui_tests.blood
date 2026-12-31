@@ -1,0 +1,290 @@
+namespace masar
+
+/// The real window without a screen: clicks go through the same layout and routing.
+struct Rig { app: App, scene: ui.Scene<Msg>, shell: ui.FakeShell }
+
+fn react(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let out = move cmds
+    update(mut a, move msg, mut out)
+    out
+}
+
+fn rig() -> Rig {
+    let r = Rig { app: App.new(), scene: ui.Scene.open<Msg>(6000, 1240.0, 800.0), shell: ui.FakeShell {} }
+    r.scene.prefer(.Instant)
+    r.show()
+    r
+}
+
+fn Rig.show(mut r: Rig) { let _ = r.scene.step_with(r.app, mut r.shell, ui.OutlineText {}, draw) }
+
+fn Rig.press(mut r: Rig, x: f32, y: f32) {
+    r.scene.input_with(mut r.app, ui.Input.Down { x, y }, draw, react)
+    r.scene.input_with(mut r.app, ui.Input.Up { x, y }, draw, react)
+    r.show()
+}
+
+fn page() -> ui.Id { ui.Id.root().child("root") }
+
+fn Rig.click(mut r: Rig, id: ui.Id) {
+    let assert .Some(b) = r.scene.rect_of(id)
+    r.press(b.x + b.w / 2.0, b.y + b.h / 2.0)
+}
+
+fn Rig.tool(mut r: Rig, key: str) { r.click(page().child("page").child("bar").child(key)) }
+
+fn Rig.add(mut r: Rig, kind: Kind) { r.click(page().child("page").child("main").child("side").child("in").child("list").child(kind.label(.English))) }
+
+fn Rig.fill(mut r: Rig, text: str) {
+    r.scene.input_with(mut r.app, ui.Input.Commit { text: text.clone() }, draw, react)
+    r.show()
+}
+
+test "a chart is built and run with clicks and typing alone" {
+    let r = rig()
+    r.add(.Declare)
+    assert count(r.app.program.funcs[0].body) == 1
+    // Adding a shape puts the cursor in its first field.
+    r.fill("n")
+    assert r.app.program.funcs[0].body[0].a == "n"
+    // The gap after the first shape, on the chart itself.
+    let plane = page().child("page").child("main").child("mid").child("chart").child("plane")
+    let c = chart_of(r.app.program.funcs[0], .Arabic)
+    let assert .Some(b) = r.scene.rect_of(plane)
+    let ox = b.x + (b.w - c.w) / 2.0
+    r.press(ox + c.plus[1].x, b.y + c.plus[1].y)
+    assert r.app.sel == .Place(Gap { at: 1 })
+    r.add(.Input)
+    r.fill("n")
+    assert r.app.code.issues.is_empty()
+    r.tool("run")
+    let cmds = ui.Cmds.new<Msg>()
+    for _ in 0..5 { update(mut r.app, .Tick, mut cmds) }
+    assert r.app.waiting()
+    // Clicking a shape selects it.
+    let c2 = chart_of(r.app.program.funcs[0], .Arabic)
+    r.show()
+    r.press(b.x + b.w / 2.0, b.y + c2.spots[1].y + 10.0)
+    assert r.app.sel == .Shape(1)
+}
+
+test "undo and redo walk through edits, one per field" {
+    let r = rig()
+    r.add(.Output)
+    r.fill("1")
+    r.fill("2")
+    assert r.app.program.funcs[0].body[0].a == "12"
+    r.tool("undo")
+    assert r.app.program.funcs[0].body[0].a == ""
+    r.tool("undo")
+    assert r.app.program.funcs[0].body.is_empty()
+    r.tool("redo")
+    r.tool("redo")
+    assert r.app.program.funcs[0].body[0].a == "12"
+}
+
+test "step back restores the values" {
+    let a = App.new()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, .Ask(.Example(2)), mut cmds)
+    for _ in 0..30 { update(mut a, .Step, mut cmds) }
+    let assert .Some(late) = a.vm.clone()
+    for _ in 0..10 { update(mut a, .Back, mut cmds) }
+    let assert .Some(early) = a.vm.clone()
+    assert early.steps == late.steps - 10
+    for _ in 0..10 { update(mut a, .Step, mut cmds) }
+    let assert .Some(again) = a.vm.clone()
+    assert again.steps == late.steps && again.at == late.at
+}
+
+test "unsaved work is never dropped without asking" {
+    let r = rig()
+    r.add(.Comment)
+    r.tool("new")
+    assert r.app.asking == .Some(.New)
+    assert count(r.app.program.funcs[0].body) == 1
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r.app, .Ask(.Quit), mut cmds)
+    assert !r.app.quitting
+    update(mut r.app, .Go(.Quit), mut cmds)
+    assert r.app.quitting
+}
+
+test "every example runs" {
+    for e in examples() {
+        let code = compile(load(std.bytes.of_str(e.file))?)
+        assert code.issues.is_empty()
+        let vm = Vm.start(code, 1)
+        for _ in 0..20 {
+            vm.run(code, 5000)
+            if vm.status is .Waiting(_) { vm.answer(code, "10")? }
+        }
+        assert vm.status == .Done
+    }
+}
+
+test "an accessibility press does what a click does" {
+    let r = rig()
+    let id = page().child("page").child("bar").child("dark")
+    r.scene.input_with(mut r.app, ui.Input.Activate { id }, draw, react)
+    assert r.app.dark
+}
+
+test "every shape on a chart can be pressed and none is covered by another's wrapper" {
+    let r = rig()
+    r.tool("examples")
+    r.click(page().child("ex").child("card").child("e0"))
+    let plane = page().child("page").child("main").child("mid").child("chart").child("plane")
+    let c = chart_of(r.app.program.funcs[0], .Arabic)
+    let tried: u64 = 0
+    for i in 0..c.spots.len() {
+        let wrapper = plane.child("s").index(i)
+        let assert .Some(b) = r.scene.rect_of(wrapper.child("b"))
+        let assert .Some(outer) = r.scene.rect_of(wrapper)
+        assert outer.w <= 1.0 && outer.h <= 1.0
+        if c.spots[i].cap || b.y + b.h > 780.0 { continue }
+        r.press(b.x + b.w / 2.0, b.y + b.h / 2.0)
+        assert r.app.sel == .Shape(c.spots[i].id)
+        tried += 1
+    }
+    assert tried >= 4
+}
+
+test "a chart wider than the window keeps every visible shape in its place" {
+    let r = rig()
+    // Nested conditions, each side holding another.
+    let inner = "<assign variable=\"x\" expression=\"1\"/>"
+    for _i in 0..4 { inner = "<if expression=\"x > 1\"><then>$inner</then><else>$inner</else></if>" }
+    let text = "<flowgorithm fileversion=\"4.2\"><attributes/><function name=\"Main\" type=\"None\" variable=\"\"><parameters/><body><declare name=\"x\" type=\"Integer\" array=\"False\" size=\"\"/>$inner</body></function></flowgorithm>"
+    let assert .Ok(p) = try load(std.bytes.of_str(text))
+    r.app.open(move p, "")
+    let plane = page().child("page").child("main").child("mid").child("chart").child("plane")
+    let c = chart_of(r.app.program.funcs[0], .Arabic)
+    let z = r.app.scale(c, 1240.0)
+    let slack = 1240.0 - 272.0 - 340.0 - 2.0 - c.w * z
+    assert slack < 0.0
+    let checked: u64 = 0
+    for pan in [0.0f32, 5000.0, -5000.0, 60.0] {
+        r.app.pan = pan
+        // Any press on the toolbar redraws the chart.
+        r.tool("dark")
+        let assert .Some(b) = r.scene.rect_of(plane)
+        let ox = b.x + std.num.clamp(slack / 2.0 + pan, slack, 0.0)
+        for i in 0..c.spots.len() {
+            let s = c.spots[i].clone()
+            let left = ox + s.x * z
+            if left + s.w * z <= b.x + 1.0 { continue }
+            let assert .Some(q) = r.scene.rect_of(plane.child("s").index(i).child("b"))
+            assert std.num.max(q.x - left, left - q.x) < 0.6
+            checked += 1
+        }
+    }
+    assert checked > 40
+}
+
+fn Rig.chart_at(r: Rig, x: f32, y: f32) -> (f32, f32) {
+    let c = chart_of(r.app.program.funcs[r.app.func], r.app.lang)
+    let assert .Some(b) = r.scene.rect_of(chart_id().child("plane"))
+    let z = r.app.scale(c, 1240.0)
+    (b.x + (b.w - c.w * z) / 2.0 + x * z, b.y + y * z)
+}
+
+/// The middle of the shape at `i` in drawing order; Start is 0.
+fn Rig.spot(r: Rig, id: u64) -> (f32, f32) {
+    for s in chart_of(r.app.program.funcs[r.app.func], r.app.lang).spots { if s.id == id { return r.chart_at(s.x + s.w / 2.0, s.y + s.h / 2.0) } }
+    (0.0, 0.0)
+}
+
+fn Rig.drag(mut r: Rig, from: (f32, f32), to: (f32, f32)) {
+    r.scene.input_with(mut r.app, ui.Input.Down { x: from.0, y: from.1 }, draw, react)
+    for i in 1..=4 {
+        let k = i.to_f32() / 4.0
+        r.scene.input_with(mut r.app, ui.Input.Move { x: from.0 + (to.0 - from.0) * k, y: from.1 + (to.1 - from.1) * k }, draw, react)
+        r.show()
+    }
+    r.scene.input_with(mut r.app, ui.Input.Up { x: to.0, y: to.1 }, draw, react)
+    r.show()
+}
+
+fn Rig.chord(mut r: Rig, ch: u32) {
+    r.scene.input_with(mut r.app, ui.Input.Key { key: .Char { ch }, mods: ui.Mods { cmd: true } }, draw, react)
+    r.show()
+}
+
+fn Rig.load(mut r: Rig, p: Program) {
+    r.app.open(p.clone(), "")
+    r.tool("dark")
+}
+
+test "a shape is dragged to another gap, and undo brings it back" {
+    let r = rig()
+    r.load(sketch("int x\nset x; 1\nout x\nset x; 2"))
+    let ids: Vec<u64> = [s.id for s in r.app.program.funcs[0].body]
+    let c = chart_of(r.app.program.funcs[0], .Arabic)
+    // Drop the last shape on the gap after the first.
+    r.drag(r.spot(ids[3]), r.chart_at(c.plus[1].x, c.plus[1].y))
+    assert [s.id for s in r.app.program.funcs[0].body] == [ids[0], ids[3], ids[1], ids[2]]
+    assert r.app.carry is .None
+    r.tool("undo")
+    assert [s.id for s in r.app.program.funcs[0].body] == ids
+    // A plain press still selects.
+    let p = r.spot(ids[2])
+    r.press(p.0, p.1)
+    assert r.app.sel == .Shape(ids[2])
+}
+
+test "several shapes are selected with Shift, copied and pasted" {
+    let r = rig()
+    r.load(sketch("int x\nset x; 1\nout x"))
+    let ids: Vec<u64> = [s.id for s in r.app.program.funcs[0].body]
+    let p = r.spot(ids[1])
+    r.press(p.0, p.1)
+    // The test scene can't hold Shift, so this sends what a Shift-click sends.
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r.app, .Extend(ids[2]), mut cmds)
+    r.show()
+    assert r.app.picked() == [ids[1], ids[2]]
+    r.chord('c')
+    r.chord('v')
+    let body = r.app.program.funcs[0].body.clone()
+    assert body.len() == 5 && body[3].a == "x" && body[4].kind == .Output
+    assert r.app.picked() == [body[3].id, body[4].id]
+    assert body[3].id != ids[1]
+    r.chord('x')
+    assert r.app.program.funcs[0].body.len() == 3 && r.app.clip.len() == 2
+}
+
+test "an exercise is opened, hinted, checked and remembered" {
+    let r = rig()
+    r.tool("exercises")
+    r.click(page().child("xs").child("card").child("x3"))
+    assert r.app.lesson == .Some(3)
+    let task = page().child("page").child("main").child("mid").child("task")
+    r.click(task.child("b").child("hint"))
+    assert r.app.hints == 1
+    r.click(task.child("b").child("check"))
+    assert r.app.verdicts.len() == 4 && !r.app.passed() && r.app.solved.is_empty()
+    assert r.app.marked().contains("نجح في 0 من 4")
+    let good = sketch("int n\nin n\nif n >= 60\n  out \"ناجح\"\nelse\n  out \"راسب\"")
+    good.about = r.app.program.about.clone()
+    r.load(good)
+    r.click(task.child("b").child("check"))
+    assert r.app.passed() && r.app.solved == ["pass"]
+}
+
+test "pressing a line of code selects its shape" {
+    let r = rig()
+    r.load(sketch("int x\nset x; 1\nout x"))
+    let id = r.app.program.funcs[0].body[2].id
+    r.app.panel = .Source
+    r.tool("dark")
+    let assert .Some(i) = r.app.line_of(id)
+    r.click(source_id().child("in").index(i))
+    assert r.app.sel == .Shape(id)
+}
+
+test "the first launch follows the Mac's language" {
+    assert mac_speaks_arabic("(\n    \"ar-SA\",\n    \"en-SA\"\n)")
+    assert !mac_speaks_arabic("(\n    \"en-GB\",\n    \"ar-SA\"\n)")
+    assert !mac_speaks_arabic("")
+}

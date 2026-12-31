@@ -1,0 +1,181 @@
+namespace masar
+
+/// One-function program from a list of shapes.
+fn chart(move body: Vec<Stmt>) -> Program {
+    let p = Program.blank()
+    for i in 0..body.len() { body[i].id = i + 1 }
+    p.next_id = 1000
+    p.funcs[0].body = body
+    p
+}
+
+fn printed(p: Program, answers: Vec<str>) -> str {
+    let code = compile(p)
+    if !code.issues.is_empty() { return "issue ${code.issues[0].id}: ${code.issues[0].why.show(.English)}" }
+    let vm = Vm.start(code, 7)
+    let next: u64 = 0
+    for _ in 0..10_000 {
+        vm.run(code, 1000)
+        match vm.status {
+            .Done => break
+            .Failed(p) => return "failed at ${vm.at}: ${p.show(.English)}"
+            .Waiting(_) => { vm.answer(code, answers[next]) catch { p => return p.show(.English) }; next += 1 }
+            _ => {}
+        }
+    }
+    std.text.join([l.text.clone() for l in vm.lines], "|")
+}
+
+/// What `Output expression` shows.
+fn shows(e: str) -> str { printed(chart([Stmt { id: 1, kind: .Output, a: e.clone(), flag: true }]), []) }
+
+test "precedence and arithmetic follow Flowgorithm" {
+    assert shows("1 + 3 ^ 2") == "10"
+    assert shows("6 / 3 * 2") == "4"
+    assert shows("7 / 2") == "3.5"
+    assert shows("10 - 4 - 3") == "3"
+    assert shows("17 mod 5") == "2"
+    assert shows("-7 % 3") == "-1"
+    assert shows("2 * (3 + 4)") == "14"
+    assert shows("\"a\" & 1 + 2") == "a3"
+    assert shows("not (1 > 2) and 3 <> 4") == "true"
+    assert shows("1 = 1 || 1 / 0 > 1") == "true"
+    assert shows("sqrt(16) + abs(-3)") == "7"
+    assert shows("ToFixed(pi, 2)") == "3.14"
+    assert shows("char(\"سلام\", 1) & len(\"سلام\")") == "ل4"
+}
+
+test "Arabic digits, operators and quotes work" {
+    assert shows("٣ × ٤ ÷ ٢") == "6"
+    assert shows("“مرحبا ” & ٥") == "مرحبا 5"
+    assert shows("٣ ≤ ٤ ∧ صح") == "true"
+}
+
+test "mistakes are explained, not trapped" {
+    assert shows("1 +") == "issue 1: “…” is missing from the expression."
+    assert shows("\"a\" + 1").contains("use &")
+    assert shows("\"abc").contains("isn’t closed")
+    assert shows("5 / 0") == "failed at 1: You can’t divide by zero."
+    assert shows("9223372036854775807 + 1").contains("too large")
+    assert shows("sqrt(-1)").contains("doesn’t work")
+    assert shows("char(\"ab\", 5)") == "failed at 1: Position 5 is out of range. Use 0 to 1."
+    assert shows("nope(1)").contains("no function")
+    assert shows("sqr(4)").contains("Did you mean “Sqrt”")
+    assert shows("(((((").contains("missing")
+    assert shows("1.2.3").contains("isn’t a valid number")
+    assert shows("") == "issue 1: This shape is incomplete. Enter a value here."
+}
+
+test "a misspelled variable gets a suggestion" {
+    let p = chart([Stmt { id: 1, kind: .Declare, a: "total" }, Stmt { id: 2, kind: .Assign, a: "totl", b: "5" }])
+    let code = compile(p)
+    assert code.issues.len() == 1
+    assert code.issues[0].id == 2
+    assert code.issues[0].why.show(.Arabic) == "المتغير «totl» غير معرّف. هل تقصد «total»؟"
+}
+
+test "loops, input and arrays" {
+    let p = chart([
+        Stmt { id: 0, kind: .Declare, a: "i, n, sum" },
+        Stmt { id: 0, kind: .Declare, a: "a", b: "5", flag: true },
+        Stmt { id: 0, kind: .Input, a: "n" },
+        Stmt { id: 0, kind: .Assign, a: "sum", b: "0" },
+        Stmt { id: 0, kind: .For, a: "i", b: "0", c: "4", d: "1", body: [
+            Stmt { id: 51, kind: .Assign, a: "a[i]", b: "i * n" }, Stmt { id: 52, kind: .Assign, a: "sum", b: "sum + a[i]" },
+        ] },
+        Stmt { id: 0, kind: .Output, a: "sum", flag: true },
+        Stmt { id: 0, kind: .Output, a: "a[5]", flag: true },
+    ])
+    assert printed(p, ["x"]).contains("Integer is needed")
+    assert printed(p, ["٣"]) == "failed at 7: Position 5 is out of range. Use 0 to 4."
+    p.funcs[0].body[6].a = "a[4] & i"
+    assert printed(p, ["3"]) == "3|30|125"
+}
+
+test "countdown and do loops" {
+    let p = chart([
+        Stmt { id: 0, kind: .Declare, a: "i" },
+        Stmt { id: 0, kind: .For, a: "i", b: "3", c: "1", d: "1", flag: true, body: [Stmt { id: 50, kind: .Output, a: "i" }] },
+        Stmt { id: 0, kind: .Do, a: "i < 2", body: [Stmt { id: 51, kind: .Assign, a: "i", b: "i + 1" }, Stmt { id: 52, kind: .Output, a: "i" }] },
+    ])
+    assert printed(p, []) == "32112"
+}
+
+test "functions recurse, and runaway recursion stops" {
+    let p = chart([Stmt { id: 0, kind: .Output, a: "fact(10)", flag: true }])
+    p.funcs.push(Func { name: "fact", params: [Param { name: "n", ty: .Integer }], ret: .Some(.Integer), ret_var: "r", body: [
+        Stmt { id: 20, kind: .Declare, a: "r" },
+        Stmt { id: 21, kind: .If, a: "n <= 1", body: [Stmt { id: 22, kind: .Assign, a: "r", b: "1" }], other: [Stmt { id: 23, kind: .Assign, a: "r", b: "n * fact(n - 1)" }] },
+    ] })
+    assert printed(p, []) == "3628800"
+    p.funcs[1].body[1].a = "false"
+    assert printed(p, []).contains("without stopping")
+}
+
+test "an endless loop yields to the window instead of hanging" {
+    let code = compile(chart([Stmt { id: 1, kind: .While, a: "true" }]))
+    let vm = Vm.start(code, 1)
+    vm.run(code, 500)
+    assert vm.status == .Paused
+    assert vm.steps == 500
+}
+
+test "a snapshot goes back to the same state" {
+    let code = compile(chart([Stmt { id: 1, kind: .Output, a: "random(100)", flag: true }, Stmt { id: 2, kind: .Output, a: "random(100)", flag: true }]))
+    let vm = Vm.start(code, 99)
+    vm.step(code)
+    vm.step(code)
+    let saved = vm.clone()
+    vm.step(code)
+    let first = vm.lines[1].text.clone()
+    vm = saved
+    vm.step(code)
+    assert vm.lines[1].text == first
+}
+
+test "edits address shapes by id" {
+    let list: Vec<Stmt> = [Stmt { id: 1, kind: .If, a: "true" }, Stmt { id: 2, kind: .Comment }]
+    assert insert(mut list, Gap { owner: 1, arm: .Other, at: 0 }, Stmt { id: 3, kind: .Comment })
+    assert insert(mut list, Gap { owner: 0, at: 1 }, Stmt { id: 4, kind: .Comment })
+    assert !insert(mut list, Gap { owner: 77, at: 0 }, Stmt { id: 5, kind: .Comment })
+    assert list[1].id == 4
+    assert list[0].other[0].id == 3
+    assert gap_of(list, 3) == .Some(Gap { owner: 1, arm: .Other, at: 0 })
+    assert shift(mut list, 2, false)
+    assert list[1].id == 2
+    assert remove(mut list, 3)
+    assert count(list) == 3
+}
+
+test "files round-trip, and refuse what isn't supported" {
+    let p = chart([
+        Stmt { id: 0, kind: .Declare, a: "x", ty: .Text },
+        Stmt { id: 0, kind: .Assign, a: "x", b: "\"<&> 'سلام'\"" },
+        Stmt { id: 0, kind: .If, a: "1 < 2", body: [Stmt { id: 60, kind: .Output, a: "x", flag: true }], other: [Stmt { id: 61, kind: .Break }] },
+        Stmt { id: 0, kind: .For, a: "i", b: "9", c: "1", d: "2", flag: true },
+    ])
+    p.title = "تجربة"
+    let first = save(p)
+    let back = load(first)?
+    assert back.title == "تجربة"
+    assert back.funcs[0].body[1].b == "\"<&> 'سلام'\""
+    assert back.funcs[0].body[3].flag
+    assert save(back) == first
+    let turtle = "<flowgorithm><function name=\"Main\" type=\"None\" variable=\"\"><body><forward distance=\"1\"/></body></function></flowgorithm>"
+    assert (try load(std.bytes.of_str(turtle))) is .Err(.Shape { .. })
+    assert (try load(std.bytes.of_str("<flowgorithm><function"))) is .Err(.Damaged)
+    assert (try load(std.bytes.of_str("hello"))) is .Err(.Damaged)
+}
+
+test "random text never traps the parser" (seed: u64, mut random: std.Tape) {
+    let parts = ["1", "x", "(", ")", "[", "]", "+", "-", "^", "&", "\"", "and", "not", ",", ".", "٣", "ض", "<", "=", "!", " ", "abs"]
+    let s = ""
+    for _ in 0..random.pick(12) { s.push(parts[random.pick(22)]) }
+    let _ = shows(s)
+}
+
+test "a call saved by the first version, without brackets, still runs" {
+    let p = load(std.bytes.of_str("<flowgorithm fileversion=\"1.0\"><function name=\"Main\" type=\"None\" variable=\"\"><parameters/><body><call expression=\"greet\"/></body></function><function name=\"Greet\" type=\"None\" variable=\"\"><parameters/><body><output expression=\"1\"/></body></function></flowgorithm>"))?
+    assert p.funcs[0].body[0].a == "greet()"
+    assert compile(p).issues.is_empty()
+}

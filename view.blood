@@ -1,0 +1,900 @@
+/// The window: toolbar, inspector, chart and results.
+namespace masar
+
+pub fn field_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("side").child("in").child("fa").child("f") }
+pub fn answer_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("out").child("ask").child("row").child("answer") }
+
+pub fn source_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("out").child("src") }
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let l = Look.of(a.dark)
+    let dir: ui.Direction = if a.lang == .Arabic { .RightToLeft } else { .LeftToRight }
+    keys(a, mut v)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { direction: dir, bg: .Some(l.back), color: .Some(l.text) }) }) { mut v =>
+        v.col("page", ui.Box.fill()) { mut v =>
+            toolbar(a, l, mut v)
+            divider(mut v, l, "d1")
+            v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                side(a, l, mut v)
+                v.rect("v1", ui.Box { style: v.style(ui.Style { bg: .Some(l.line) }), w: .Fixed(1.0), h: .Fill })
+                middle(a, l, mut v)
+                v.rect("v2", ui.Box { style: v.style(ui.Style { bg: .Some(l.line) }), w: .Fixed(1.0), h: .Fill })
+                output(a, l, mut v)
+            }
+        }
+        match a.sheet {
+            .None => {}
+            .Examples => example_list(a, l, mut v)
+            .Exercises => exercise_list(a, l, mut v)
+            .Export => export_sheet(a, l, mut v)
+        }
+        if a.asking is .Some(then) { unsaved(a, l, then, mut v) }
+        if !a.notice.is_empty() { toast(a, l, mut v) }
+    }
+}
+
+priv fn keys(a: App, mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'n' }, cmd, .Ask(.New))
+    v.key(.Char { ch: 'o' }, cmd, .Ask(.Open))
+    v.key(.Char { ch: 's' }, cmd, .Save)
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true, shift: true }, .SaveAs)
+    v.key(.Char { ch: 'z' }, cmd, .Undo)
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(.Char { ch: 'd' }, cmd, .Duplicate)
+    v.key(.Char { ch: 'r' }, cmd, if a.playing { .Pause } else { .Run })
+    v.key(.Char { ch: '.' }, cmd, .Stop)
+    v.key(.Char { ch: '=' }, cmd, .Zoom(0.1))
+    v.key(.Char { ch: '-' }, cmd, .Zoom(-0.1))
+    v.key(.Char { ch: '0' }, cmd, .Zoom(0.0))
+    v.key(.Char { ch: '\'' }, cmd, .Step)
+    v.key(.Char { ch: ';' }, cmd, .Back)
+    v.key(.Backspace, cmd, .Delete)
+    v.key(.Char { ch: 'c' }, cmd, .CopyShapes)
+    v.key(.Char { ch: 'x' }, cmd, .CutShapes)
+    v.key(.Char { ch: 'v' }, cmd, .Paste)
+    v.key(.Char { ch: 'a' }, cmd, .SelectAll)
+    v.key(.Char { ch: 'e' }, cmd, .Open(.Export))
+    v.key(.Escape, ui.Mods {}, .Escape)
+}
+
+priv fn bar(mut v: ui.View<Msg>, l: Look, key: str) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(l.line) }), w: .Fixed(1.0), h: .Fixed(28.0) })
+}
+
+priv fn toolbar(a: App, l: Look, mut v: ui.View<Msg>) {
+    let ar = a.lang == .Arabic
+    // The window buttons sit at the physical left, and padding mirrors with the text direction.
+    let pad = if ar { ui.Insets { left: 12.0, right: 84.0 } } else { ui.Insets { left: 84.0, right: 12.0 } }
+    v.row("bar", ui.Box { style: v.style(ui.Style { bg: .Some(l.panel) }), h: .Fixed(60.0), pad, gap: 2.0, align: .Center }) { mut v =>
+        tool(mut v, l, "new", "doc.badge.plus", a.say("جديد", "New"), true, .Ask(.New))
+        tool(mut v, l, "open", "folder", a.say("فتح", "Open"), true, .Ask(.Open))
+        tool(mut v, l, "save", "square.and.arrow.down", a.say("حفظ", "Save"), a.dirty || a.path.is_empty(), .Save)
+        tool(mut v, l, "export", "square.and.arrow.up", a.say("تصدير", "Export"), true, .Open(.Export))
+        tool(mut v, l, "examples", "books.vertical", a.say("أمثلة", "Examples"), true, .Open(.Examples))
+        tool(mut v, l, "exercises", "checkmark.seal", a.say("تمارين", "Exercises"), true, .Open(.Exercises))
+        bar(mut v, l, "b1")
+        tool(mut v, l, "undo", "arrow.uturn.backward", a.say("تراجع", "Undo"), a.past.len() > 0, .Undo)
+        tool(mut v, l, "redo", "arrow.uturn.forward", a.say("إعادة", "Redo"), a.future.len() > 0, .Redo)
+        v.space()
+        let green = rgb(if a.dark { 0x30d158 } else { 0x1c7c34 })
+        if a.playing { tool(mut v, l, "run", "pause.fill", a.say("إيقاف مؤقت", "Pause"), true, .Pause, .Some(l.accent)) }
+        else { tool(mut v, l, "run", "play.fill", a.say("تشغيل", "Run"), true, .Run, .Some(green)) }
+        tool(mut v, l, "back", "backward.frame.fill", a.say("خطوة للخلف", "Step Back"), a.trail.len() > 0, .Back)
+        tool(mut v, l, "step", "forward.frame.fill", a.say("خطوة", "Step"), !a.waiting(), .Step)
+        tool(mut v, l, "stop", "stop.fill", a.say("إنهاء", "Stop"), a.vm is .Some(_), .Stop, .Some(l.danger))
+        v.space()
+        tool(mut v, l, "dark", if a.dark { "sun.max" } else { "moon" }, if a.dark { a.say("فاتح", "Light") } else { a.say("داكن", "Dark") }, true, .Dark)
+        tool(mut v, l, "lang", "globe", if ar { "English" } else { "العربية" }, true, .Speech)
+    }
+}
+
+priv fn heading(mut v: ui.View<Msg>, l: Look, key: str, text: str) { words(mut v, key, text, 15.0, ui.FACE_SEMIBOLD, l.text) }
+
+priv fn note(mut v: ui.View<Msg>, l: Look, key: str, text: str) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.soft) }))
+}
+
+priv fn side(a: App, l: Look, mut v: ui.View<Msg>) {
+    v.scroll("side", ui.Box { style: v.style(ui.Style { bg: .Some(l.panel) }), w: .Fixed(272.0), h: .Fill }) { mut v =>
+        v.col("in", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            match a.sel {
+                .Place(_) => palette(a, l, mut v)
+                .Function => about_function(a, l, mut v)
+                .Shape(_) => if a.many() > 1 { several(a, l, mut v) } else if a.selected() is .Some(s) { inspector(a, l, s, mut v) } else { about_function(a, l, mut v) }
+            }
+        }
+    }
+}
+
+pub fn Kind.help(k: Kind, lang: Speech) -> str {
+    match lang {
+        .Arabic => match k {
+            .Declare => "يحجز متغيراً باسم ونوع", .Assign => "يضع قيمة في متغير", .Input => "يسأل المستخدم عن قيمة", .Output => "يعرض نصاً أو قيمة"
+            .If => "يختار بين طريقين", .While => "يكرر ما دام الشرط صحيحاً", .For => "يعدّ من رقم إلى رقم", .Do => "ينفذ ثم يسأل هل يكرر"
+            .Call => "يشغّل دالة أخرى", .Comment => "ملاحظة لا تؤثر في التنفيذ", .Break => "يوقف التشغيل هنا مؤقتاً"
+        }
+        .English => match k {
+            .Declare => "Makes a variable with a name and type", .Assign => "Puts a value in a variable", .Input => "Asks for a value", .Output => "Shows text or a value"
+            .If => "Chooses between two paths", .While => "Repeats while a condition is true", .For => "Counts from one number to another", .Do => "Runs, then asks whether to repeat"
+            .Call => "Runs another function", .Comment => "A note that changes nothing", .Break => "Pauses the run here"
+        }
+    }
+}
+
+const KINDS: [Kind; 11] = [.Declare, .Assign, .Input, .Output, .If, .For, .While, .Do, .Call, .Comment, .Break]
+
+priv fn palette(a: App, l: Look, mut v: ui.View<Msg>) {
+    heading(mut v, l, "h", a.say("أضف شكلاً", "Add a Shape"))
+    note(mut v, l, "n", a.say("سيُضاف مكان علامة + المحددة.", "It goes where the selected + is."))
+    v.col("list", ui.Box { gap: 4.0 }) { mut v =>
+        for k in KINDS {
+            let ink = l.ink(k)
+            let st = v.style(ui.Style { radius: 8.0, bg: .Some(l.fill(k)), hover_bg: .Some(ui.Color.over_srgb(l.fill(k), ink, 0.12)), pressed_bg: .Some(ui.Color.over_srgb(l.fill(k), ink, 0.2)) })
+            v.row(k.label(.English), ui.Box { style: st, h: .Fixed(44.0), gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
+                v.on_click(.Add(k))
+                v.describe_label("${k.label(a.lang)}، ${k.help(a.lang)}")
+                icon(mut v, "i", k.symbol(), 15.0, ink)
+                v.col("t", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                    caption(mut v, "a", k.label(a.lang), 13.0, ui.FACE_SEMIBOLD, l.text)
+                    caption(mut v, "b", k.help(a.lang), 11.0, ui.FACE_REGULAR, l.soft)
+                }
+                v.decorative()
+            }
+        }
+    }
+    if !a.clip.is_empty() { push(mut v, l, "paste", a.say("لصق المنسوخ هنا", "Paste Here"), .Plain, .Paste, true) }
+}
+
+/// Actions on neighbouring shapes selected together.
+priv fn several(a: App, l: Look, mut v: ui.View<Msg>) {
+    let n = a.many()
+    let ar = if n == 2 { "شكلان محددان" } else if n <= 10 { "$n أشكال محددة" } else { "$n شكلاً محدداً" }
+    heading(mut v, l, "h", a.say(ar, "$n Shapes Selected"))
+    note(mut v, l, "n", a.say("اسحبها إلى مكان آخر، أو انسخها والصقها عند أي علامة +.", "Drag them somewhere else, or copy them and paste at any +."))
+    v.row("cp", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        push(mut v, l, "copy", a.say("نسخ", "Copy"), .Plain, .CopyShapes, true)
+        push(mut v, l, "cut", a.say("قص", "Cut"), .Plain, .CutShapes, true)
+    }
+    edit_buttons(a, l, mut v)
+}
+
+priv fn edit_buttons(a: App, l: Look, mut v: ui.View<Msg>) {
+    v.row("mv", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        push(mut v, l, "up", a.say("لأعلى", "Move Up"), .Plain, .Move(false), true)
+        push(mut v, l, "dn", a.say("لأسفل", "Move Down"), .Plain, .Move(true), true)
+    }
+    v.row("ed", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        push(mut v, l, "dup", a.say("تكرار", "Duplicate"), .Plain, .Duplicate, true)
+        push(mut v, l, "del", a.say("حذف", "Delete"), .Danger, .Delete, true)
+    }
+}
+
+/// The lines of code this shape turns into.
+priv fn in_code(a: App, l: Look, id: u64, mut v: ui.View<Msg>) {
+    if !a.code.issues.is_empty() { return }
+    let made = listing(a.program, a.code, a.target, a.lang)
+    let ltr = a.target != .Pseudo || a.lang == .English
+    let lines = made.text.lines()
+    let mine: Vec<str> = []
+    for i in 0..std.num.min(lines.len(), made.marks.len()) { if made.marks[i] == id && mine.len() < 4 { mine.push(lines[i].trim()) } }
+    if mine.is_empty() { return }
+    words(mut v, "cl", a.say("في ${a.target.label(a.lang)}", "In ${a.target.label(a.lang)}"), 12.0, ui.FACE_REGULAR, l.soft)
+    v.col("code", ui.Box { style: v.style(ui.Style { radius: 6.0, bg: .Some(l.back), direction: if ltr { .LeftToRight } else { .Inherit } }), h: .Hug, gap: 2.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        for i in 0..mine.len() { code_line(mut v, l, "l$i", mine[i], ltr) }
+    }
+}
+
+priv fn code_line(mut v: ui.View<Msg>, l: Look, key: str, text: str, ltr: bool) {
+    let quiet = text.starts_with("//") || text.starts_with("#")
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, if ltr && !has_arabic(text) { ui.FACE_MONO } else { ui.FACE_REGULAR }), color: .Some(if quiet { l.soft } else { l.text }) }))
+}
+
+priv fn type_names(lang: Speech) -> Vec<str> {
+    if lang == .Arabic { ["صحيح", "عشري", "نص", "منطقي"] } else { ["Integer", "Real", "String", "Bool"] }
+}
+
+const ALL_TYPES: [Type; 4] = [.Integer, .Real, .Text, .Bool]
+
+priv fn type_index(t: Type) -> u64 { match t { .Integer => 0, .Real => 1, .Text => 2, .Bool => 3 } }
+
+priv fn inspector(a: App, l: Look, s: Stmt, mut v: ui.View<Msg>) {
+    v.row("h", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        icon(mut v, "i", s.kind.symbol(), 17.0, l.ink(s.kind))
+        heading(mut v, l, "t", s.kind.label(a.lang))
+    }
+    note(mut v, l, "n", s.kind.help(a.lang))
+    let issue = a.issue_at(s.id)
+    let bad = issue is .Some(_)
+    match s.kind {
+        .Declare => {
+            entry(mut v, l, "fa", a.say("الاسم", "Name"), a.say("مثل: x أو x, y", "Such as x or x, y"), s.a, bad, true, .A)
+            words(mut v, "tl", a.say("النوع", "Type"), 12.0, ui.FACE_REGULAR, l.soft)
+            choices(mut v, l, "ty", type_names(a.lang), type_index(s.ty)) { i => Msg.SetType(ALL_TYPES[i]) }
+            switch_row(mut v, l, "arr", a.say("مصفوفة", "Array"), s.flag, .Flag)
+            if s.flag { entry(mut v, l, "fb", a.say("عدد العناصر", "Number of elements"), "10", s.b, false, true, .B) }
+        }
+        .Assign => {
+            entry(mut v, l, "fa", a.say("المتغير", "Variable"), "x", s.a, bad, true, .A)
+            entry(mut v, l, "fb", a.say("القيمة", "Value"), "x + 1", s.b, bad, true, .B)
+        }
+        .Input => entry(mut v, l, "fa", a.say("احفظ الجواب في", "Store the answer in"), "x", s.a, bad, true, .A)
+        .Output => {
+            entry(mut v, l, "fa", a.say("ما يُعرض", "What to show"), "\"x = \" & x", s.a, bad, true, .A)
+            note(mut v, l, "q", a.say("ضع النص بين \" \"، واربط الأجزاء بعلامة &", "Put text in \" \" and join parts with &"))
+            switch_row(mut v, l, "nl", a.say("سطر جديد بعده", "New line after"), s.flag, .Flag)
+        }
+        .If | .While | .Do => entry(mut v, l, "fa", a.say("الشرط", "Condition"), "x > 0", s.a, bad, true, .A)
+        .For => {
+            entry(mut v, l, "fa", a.say("متغير العدّ", "Counting variable"), "i", s.a, bad, true, .A)
+            entry(mut v, l, "fb", a.say("من", "From"), "1", s.b, bad, true, .B)
+            entry(mut v, l, "fc", a.say("إلى", "To"), "10", s.c, bad, true, .C)
+            entry(mut v, l, "fd", a.say("مقدار الخطوة", "Step"), "1", s.d, bad, true, .D)
+            switch_row(mut v, l, "down", a.say("عدّ تنازلي", "Count down"), s.flag, .Flag)
+        }
+        .Call => entry(mut v, l, "fa", a.say("الدالة وقيمها", "Function and values"), "func1(x, 5)", s.a, bad, true, .A)
+        .Comment => entry(mut v, l, "fa", a.say("الملاحظة", "Note"), "", s.a, false, false, .A)
+        .Break => {}
+    }
+    if issue is .Some(p) { warning(mut v, l, "bad", p.show(a.lang)) }
+    divider(mut v, l, "d")
+    edit_buttons(a, l, mut v)
+    in_code(a, l, s.id, mut v)
+}
+
+priv fn about_function(a: App, l: Look, mut v: ui.View<Msg>) {
+    let f = a.func
+    if a.issue_at(0) is .Some(p) { warning(mut v, l, "bad", p.show(a.lang)) }
+    if f == 0 {
+        heading(mut v, l, "h", a.say("المخطط", "Flowchart"))
+        entry(mut v, l, "fa", a.say("العنوان", "Title"), a.say("بدون عنوان", "Untitled"), a.program.title, false, false, .Title)
+        v.col("tips", ui.Box { gap: 8.0, h: .Hug }) { mut v =>
+            words(mut v, "t", a.say("طريقة العمل", "How it works"), 13.0, ui.FACE_SEMIBOLD, l.text)
+            note(mut v, l, "1", a.say("اضغط + على السهم لإضافة شكل.", "Click + on an arrow to add a shape."))
+            note(mut v, l, "2", a.say("اضغط أي شكل لتعديله.", "Click a shape to edit it."))
+            note(mut v, l, "4", a.say("اسحب الشكل لتنقله، واضغط مع Shift لتحدد عدة أشكال.", "Drag a shape to move it. Shift-click to select several."))
+            note(mut v, l, "3", a.say("«خطوة» تنفذ شكلاً واحداً، و«خطوة للخلف» ترجع بالتنفيذ.", "Step runs one shape. Step Back returns to the one before."))
+        }
+        return
+    }
+    heading(mut v, l, "h", a.say("الدالة", "Function"))
+    entry(mut v, l, "fa", a.say("الاسم", "Name"), "func1", a.program.funcs[f].name, false, true, .FuncName)
+    words(mut v, "pl", a.say("القيم المُدخلة", "Parameters"), 13.0, ui.FACE_SEMIBOLD, l.text)
+    for i in 0..a.program.funcs[f].params.len() {
+        let p = a.program.funcs[f].params[i].clone()
+        v.col("p$i", ui.Box { gap: 6.0, h: .Hug }) { mut v =>
+            entry(mut v, l, "n", "", a.say("الاسم", "Name"), p.name, false, true, .Param(i))
+            v.row("o", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+                push(mut v, l, "t", p.ty.label(a.lang), .Plain, .ParamType(i), true)
+                push(mut v, l, "a", if p.array { a.say("مصفوفة", "Array") } else { a.say("قيمة", "Single") }, .Plain, .ParamArray(i), true)
+                push(mut v, l, "x", a.say("حذف", "Delete"), .Danger, .DropParam(i))
+            }
+        }
+    }
+    push(mut v, l, "addp", a.say("إضافة قيمة مُدخلة", "Add Parameter"), .Plain, .AddParam, true)
+    let ret = a.program.funcs[f].ret
+    switch_row(mut v, l, "ret", a.say("ترجع نتيجة", "Returns a result"), ret is .Some(_), .SetReturn(if ret is .Some(_) { .None } else { .Some(.Integer) }))
+    if ret is .Some(t) {
+        choices(mut v, l, "rt", type_names(a.lang), type_index(t)) { i => Msg.SetReturn(.Some(ALL_TYPES[i])) }
+        entry(mut v, l, "rv", a.say("المتغير الذي تُرجع قيمته", "Variable to return"), "result", a.program.funcs[f].ret_var, false, true, .RetVar)
+    }
+    divider(mut v, l, "d")
+    push(mut v, l, "drop", a.say("حذف الدالة", "Delete Function"), .Danger, .DropFunc, true)
+}
+
+priv fn middle(a: App, l: Look, mut v: ui.View<Msg>) {
+    v.col("mid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let rows = tab_rows(a, chart_room(v.vp().w))
+        v.row("funcs", ui.Box { style: v.style(ui.Style { bg: .Some(l.panel) }), h: .Fixed(8.0 + 32.0 * rows.len().to_f32()), gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.col("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                for r in 0..rows.len() {
+                    v.row_ix(r, ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center }) { mut v =>
+                        for i in rows[r] {
+                            let on = i == a.func
+                            let bad = a.code.issues.any { x => x.func == i }
+                            let st = v.style(ui.Style {
+                                radius: 7.0, bg: if on { .Some(ui.Color.over_srgb(l.panel, l.accent, 0.16)) } else { .Some(ui.Color.clear()) }, hover_bg: .Some(l.raised)
+                                color: .Some(if bad { l.danger } else if on { l.accent } else { l.text }), font: ui.Font.aligned(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center), pad: ui.Insets.xy(12.0, 0.0)
+                            })
+                            v.button_box("f$i", if i == 0 { a.say("الرئيسية", "Main") } else { a.program.funcs[i].name }, .Hug, .Fixed(28.0), st, .ShowFunc(i))
+                        }
+                    }
+                }
+            }
+            push(mut v, l, "add", a.say("+ دالة", "+ Function"), .Quiet, .AddFunc)
+            push(mut v, l, "zo", "−", .Plain, .Zoom(-0.1))
+            v.describe_label(a.say("تصغير", "Zoom Out"))
+            push(mut v, l, "zi", "+", .Plain, .Zoom(0.1))
+            v.describe_label(a.say("تكبير", "Zoom In"))
+        }
+        divider(mut v, l, "d")
+        if a.lesson is .Some(i) { task(a, l, lessons()[i], mut v) }
+        v.scroll("chart", ui.Box { w: .Fill, h: .Fill }) { mut v => plane(a, l, mut v) }
+        let said = a.story()
+        if !said.is_empty() {
+            divider(mut v, l, "d2")
+            v.row("why", ui.Box { style: v.style(ui.Style { bg: .Some(l.panel) }), h: .Hug, min_h: 44.0, gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+                icon(mut v, "i", "lightbulb", 14.0, l.accent)
+                v.text_box("t", if a.lang == .Arabic { "\u{200F}$said" } else { said }, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(l.text) }))
+            }
+        }
+    }
+}
+
+/// The open exercise: what's asked, the hints so far, and how the last check went.
+priv fn task(a: App, l: Look, t: Lesson, mut v: ui.View<Msg>) {
+    v.col("task", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(l.panel, l.accent, 0.06)) }), h: .Hug, gap: 8.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+        heading(mut v, l, "h", t.name(a.lang))
+        plain(mut v, "t", t.text(a.lang), l.text)
+        for i in 0..std.num.min(a.hints, t.hints.len()) {
+            v.row("h$i", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+                icon(mut v, "i", "lightbulb", 13.0, l.accent)
+                plain(mut v, "t", t.hint(i, a.lang), l.text)
+            }
+        }
+        if !a.verdicts.is_empty() { result(a, l, mut v) }
+        v.row("b", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            push(mut v, l, "check", a.say("تحقق من الحل", "Check My Answer"), .Main, .Check)
+            if a.hints < t.hints.len() {
+                push(mut v, l, "hint", if a.hints == 0 { a.say("تلميح", "Hint") } else { a.say("تلميح أوضح", "Clearer Hint") }, .Plain, .Hint)
+            }
+        }
+    }
+    divider(mut v, l, "d3")
+}
+
+priv fn plain(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink) }))
+}
+
+/// How a mark reads: the count, then the first thing that went wrong.
+pub fn App.marked(a: App) -> str {
+    let n = a.verdicts.len()
+    let good: u64 = 0
+    for x in a.verdicts { if x.ok { good += 1 } }
+    if good == n { return a.say("أحسنت! نجح مخططك في كل التجارب.", "Well done! Your chart passed every test.") }
+    for x in a.verdicts {
+        if x.ok { continue }
+        let head = a.say("نجح في $good من $n تجارب. عند إدخال ${iso(x.given)}: ", "Passed $good of $n tests. With ${x.given} typed in: ")
+        if !x.why.is_empty() { return "$head${x.why}" }
+        if x.got.is_empty() { return "$head${a.say("المتوقع ${iso(x.want)}، ولم يظهر شيء.", "expected ${x.want}, but nothing was shown.")}" }
+        return "$head${a.say("المتوقع ${iso(x.want)}، وظهر ${iso(short(x.got))}.", "expected ${x.want}, but it showed ${short(x.got)}.")}"
+    }
+    ""
+}
+
+priv fn result(a: App, l: Look, mut v: ui.View<Msg>) {
+    if !a.passed() { warning(mut v, l, "r", a.marked()); return }
+    v.row("r", ui.Box { style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.over_srgb(l.panel, l.ink(.Output), 0.12)) }), h: .Hug, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
+        icon(mut v, "i", "checkmark.circle.fill", 13.0, l.ink(.Output))
+        plain(mut v, "t", a.marked(), l.text)
+    }
+}
+
+/// Puts `body` in a box at a physical position on the chart.
+priv fn at(mut v: ui.View<Msg>, name: str, ix: u64, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    if x + w <= 0.0 { return }
+    // A hair-thin wrapper: one spanning the chart would cover the other shapes for VoiceOver.
+    // Padding can't be negative, so a shape cut by the left edge hangs from its right side instead.
+    let cut = x < 0.0
+    let wrap = v.style(ui.Style { direction: if cut { .RightToLeft } else { .LeftToRight } })
+    let inside = v.style(ui.Style { direction: .LeftToRight })
+    v.stack_at(name, ix, ui.Box { style: wrap, w: .Fixed(if cut { x + w } else { 1.0 }), h: .Fixed(1.0), pad: ui.Insets { left: if cut { 0.0 } else { x }, top: y } }) { mut v =>
+        v.stack("b", ui.Box { style: inside, w: .Fixed(w), h: .Fixed(h) }, body)
+    }
+}
+
+priv fn chart_room(window: f32) -> f32 { std.num.max(window - 272.0 - 340.0 - 2.0, 200.0) }
+
+/// The zoom in use: what the user chose, or less when the chart is wider than its area.
+pub fn App.scale(a: App, c: Chart, window: f32) -> f32 {
+    std.num.max(std.num.min(a.zoom, chart_room(window) / c.w), std.num.min(a.zoom, 0.55))
+}
+
+pub fn chart_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("mid").child("chart") }
+
+/// How far to scroll so shape `id` is comfortably in view; 0 when it already is.
+pub fn App.nudge(a: App, id: u64, window: f32, tall: f32, scrolled: f32) -> f32 {
+    let c = chart_of(a.program.funcs[a.func], a.lang)
+    let z = a.scale(c, window)
+    for s in c.spots {
+        if s.id != id || s.cap { continue }
+        let top = s.y * z - scrolled
+        if top >= 24.0 && top + s.h * z <= tall - 24.0 { return 0.0 }
+        return top - (tall - s.h * z) / 3.0
+    }
+    0.0
+}
+
+/// Which functions share each line of tabs, so that every name shows whole.
+priv fn tab_rows(a: App, room: f32) -> Vec<Vec<u64>> {
+    let rows: Vec<Vec<u64>> = [[]]
+    let used: f32 = 0.0
+    for i in 0..a.program.funcs.len() {
+        let name = if i == 0 { a.say("الرئيسية", "Main") } else { a.program.funcs[i].name }
+        let wide = 32.0 + 8.4 * std.text.char_count(name).to_f32()
+        // The add and zoom buttons keep their place beside the tabs.
+        if used > 0.0 && used + wide > room - 200.0 { rows.push([]); used = 0.0 }
+        rows[rows.len() - 1].push(i)
+        used += wide
+    }
+    rows
+}
+
+priv fn plane(a: App, l: Look, mut v: ui.View<Msg>) {
+    let c = chart_of(a.program.funcs[a.func], a.lang)
+    let room = chart_room(v.vp().w)
+    let z = a.scale(c, v.vp().w)
+    // Centred when it fits; otherwise the pan moves it, never past its edges.
+    let slack = room - c.w * z
+    let ox = if slack >= 0.0 { slack / 2.0 } else { std.num.clamp(slack / 2.0 + a.pan, slack, 0.0) }
+    let taken: f32 = 72.0 + 32.0 * tab_rows(a, room).len().to_f32() + (if a.lesson is .Some(_) { 210.0 } else { 0.0 }) + if a.vm is .Some(_) { 62.0 } else { 0.0 }
+    let plane_h = std.num.max(c.h * z, v.vp().h - taken)
+    v.stack("plane", ui.Box { w: .Fill, h: .Fixed(plane_h), style: v.style(ui.Style { direction: .LeftToRight, clip_children: true }) }) { mut v =>
+        v.on_click(.Pick(.Function))
+        v.describe_label(a.say("المخطط", "Flowchart"))
+        if slack < 0.0 {
+            v.on_drag { e => if e.dx != 0.0 { .Some(Msg.Pan(e.dx)) } else { .None } }
+        }
+        let first: u64 = 0
+        while first < c.wires.len() {
+            let last = std.num.min(first + 60, c.wires.len())
+            let ink = ui.canvas.StrokeStyle { width: 1.6, ink: l.wire }
+            v.canvas_static("w$first", ui.Size { w: room, h: c.h * z }) { mut g =>
+                for i in first..last {
+                    let w = c.wires[i]
+                    let p = ui.canvas.Pt.new(ox + w.x1 * z, w.y1 * z)
+                    let q = ui.canvas.Pt.new(ox + w.x2 * z, w.y2 * z)
+                    g.line(p, q, ink)
+                    if w.arrow {
+                        let s = 5.5 * std.num.max(z, 0.7)
+                        let dx: f32 = if q.x > p.x { 1.0 } else if q.x < p.x { -1.0 } else { 0.0 }
+                        let dy: f32 = if q.y > p.y { 1.0 } else if q.y < p.y { -1.0 } else { 0.0 }
+                        let m = ui.canvas.Pt.new(q.x - dx * s * 1.7, q.y - dy * s * 1.7)
+                        g.tri_solid(q, ui.canvas.Pt.new(m.x - dy * s, m.y + dx * s), ui.canvas.Pt.new(m.x + dy * s, m.y - dx * s), l.wire, 0)
+                    }
+                }
+            }
+            first = last
+        }
+        for i in 0..c.tags.len() {
+            at(mut v, "t", i, ox + c.tags[i].x * z, c.tags[i].y * z, 34.0 * z, 18.0 * z) { mut v =>
+                v.text_box("t", c.tags[i].text, .Fill, .Fill, v.style(ui.Style { font: ui.Font.aligned(12.0 * z, ui.FACE_MEDIUM, .Center), color: .Some(l.soft) }))
+            }
+        }
+        let now = a.current()
+        let picked = a.picked()
+        for i in 0..c.spots.len() {
+            let s = c.spots[i].clone()
+            at(mut v, "s", i, ox + s.x * z, s.y * z, s.w * z, s.h * z) { mut v => shape(a, l, s, z, now, picked, mut v) }
+        }
+        for i in 0..c.plus.len() {
+            let p = c.plus[i]
+            let on = if a.carry is .Some(k) { k.to == .Some(p.gap) } else { a.sel == .Place(p.gap) }
+            let d = std.num.max(20.0 * z, 16.0) + if on && a.carry is .Some(_) { 8.0 } else { 0.0 }
+            at(mut v, "p", i, ox + p.x * z - d / 2.0, p.y * z - d / 2.0, d, d) { mut v =>
+                let st = v.style(ui.Style {
+                    radius: d / 2.0, bg: .Some(if on { l.accent } else { l.back }), hover_bg: .Some(l.accent), border_w: 1.2, border: .Some(if on { l.accent } else { l.wire })
+                })
+                v.stack("b", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+                    v.on_click(.Pick(.Place(p.gap)))
+                    v.describe_label(a.say("إضافة شكل هنا", "Add a shape here"))
+                    v.canvas_static("x", ui.Size { w: d, h: d }) { mut g =>
+                        let ink = ui.canvas.StrokeStyle { width: 1.6, ink: if on { rgb(0xffffff) } else { l.soft } }
+                        let m = d / 2.0
+                        let r = d * 0.22
+                        g.line(ui.canvas.Pt.new(m - r, m), ui.canvas.Pt.new(m + r, m), ink)
+                        g.line(ui.canvas.Pt.new(m, m - r), ui.canvas.Pt.new(m, m + r), ink)
+                    }
+                }
+            }
+        }
+        if a.carry is .Some(k) {
+            for s in c.spots {
+                if s.id != k.id || s.cap { continue }
+                at(mut v, "ghost", 0, ox + (k.x + 12.0) * z, (k.y + 12.0) * z, std.num.min(s.w, 200.0) * z, 30.0 * z) { mut v =>
+                    v.col("g", ui.Box { style: v.style(ui.Style { radius: 7.0, bg: .Some(l.ink(s.kind)), blocks_input: false, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.3 }), w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        caption(mut v, "t", if picked.contains(k.id) && picked.len() > 1 { a.say("${picked.len()} أشكال", "${picked.len()} shapes") } else { s.caption }, 12.0 * z, ui.FACE_SEMIBOLD, l.panel)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Corners of the shapes that aren't rectangles, clockwise.
+priv fn corners(k: Kind, w: f32, h: f32) -> Vec<ui.canvas.Pt> {
+    let e: f32 = 1.5
+    let s = h * 0.28
+    match k {
+        .If => [ui.canvas.Pt.new(w / 2.0, e), ui.canvas.Pt.new(w - e, h / 2.0), ui.canvas.Pt.new(w / 2.0, h - e), ui.canvas.Pt.new(e, h / 2.0)]
+        .While | .For | .Do => [
+            ui.canvas.Pt.new(s, e), ui.canvas.Pt.new(w - s, e), ui.canvas.Pt.new(w - e, h / 2.0)
+            ui.canvas.Pt.new(w - s, h - e), ui.canvas.Pt.new(s, h - e), ui.canvas.Pt.new(e, h / 2.0)
+        ]
+        _ => [ui.canvas.Pt.new(s, e), ui.canvas.Pt.new(w - e, e), ui.canvas.Pt.new(w - s, h - e), ui.canvas.Pt.new(e, h - e)]
+    }
+}
+
+priv fn shape(a: App, l: Look, s: Spot, z: f32, now: u64, all: Vec<u64>, mut v: ui.View<Msg>) {
+    let w = s.w * z
+    let h = s.h * z
+    if s.cap {
+        let st = v.style(ui.Style { radius: h / 2.0, bg: .Some(l.raised), border_w: 1.5, border: .Some(l.wire), hover_bg: .Some(l.line) })
+        v.col("cap", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(.Pick(.Function))
+            v.describe_label(s.text)
+            caption(mut v, "t", s.text, 13.0 * z, ui.FACE_SEMIBOLD, l.text)
+        }
+        return
+    }
+    let bad = a.issue_at(s.id) is .Some(_)
+    let running = now == s.id && a.vm is .Some(_)
+    let picked = all.contains(s.id)
+    let lifted = if a.carry is .Some(c) { c.id == s.id || (picked && all.contains(c.id)) } else { false }
+    let ink = if bad { l.danger } else if running { rgb(if l.dark { 0xffd60a } else { 0xb27700 }) } else if picked { l.accent } else { l.ink(s.kind) }
+    let fill = if bad { ui.Color.over_srgb(l.panel, l.danger, 0.12) } else if running { rgb(if l.dark { 0x574a00 } else { 0xfff2b8 }) } else { l.fill(s.kind) }
+    let thick: f32 = if running || picked { 2.8 } else { 1.5 }
+    let boxy = s.kind == .Declare || s.kind == .Assign || s.kind == .Call || s.kind == .Comment || s.kind == .Break
+    let st = v.style(ui.Style { radius: 7.0 * z, bg: if boxy { .Some(fill) } else { .None }, border_w: if boxy { thick } else { 0.0 }, border: .Some(ink), opacity: if lifted { 0.4 } else { 1.0 } })
+    v.stack("hit", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        v.on_click(.Pick(.Shape(s.id)))
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+            if e.kind is .Down { button: .Left, .. } && e.mods.shift { .Send(Msg.Extend(s.id)) } else { .Pass }
+        }
+        v.on_drag { e =>
+            match e.kind {
+                .Start => .None
+                .Move => {
+                    let far = a.carry is .Some(_) || (e.x - e.start_x).abs() + (e.y - e.start_y).abs() > 8.0
+                    if far { .Some(Msg.Carry { id: s.id, x: s.x + (e.x - e.rect.x) / z, y: s.y + (e.y - e.rect.y) / z }) } else { .None }
+                }
+                .End => if a.carry is .Some(_) { .Some(Msg.Drop) } else { .Some(Msg.Pick(.Shape(s.id))) }
+                .Cancel => .Some(Msg.LetGo)
+            }
+        }
+        v.describe_label("${s.caption} ${s.text}")
+        if !boxy || s.kind == .Call {
+            v.canvas_static("p", ui.Size { w, h }) { mut g =>
+                let line = ui.canvas.StrokeStyle { width: thick, ink }
+                if s.kind == .Call {
+                    for x in [8.0 * z, w - 8.0 * z] { g.line(ui.canvas.Pt.new(x, 1.0), ui.canvas.Pt.new(x, h - 1.0), line) }
+                } else {
+                    let ps = corners(s.kind, w, h)
+                    for i in 1..ps.len() - 1 { g.tri_solid(ps[0], ps[i], ps[i + 1], fill, 0) }
+                    for i in 0..ps.len() { g.line(ps[i], ps[(i + 1) % ps.len()], line) }
+                }
+            }
+        }
+        v.col("t", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0 * z, pad: ui.Insets.xy(if s.kind == .If { 30.0 * z } else { 14.0 * z }, 0.0) }) { mut v =>
+            caption(mut v, "c", s.caption, 11.0 * z, ui.FACE_MEDIUM, ink)
+            if s.kind != .Break {
+                let empty = s.text.trim().is_empty()
+                let shown = if empty { a.say("اضغط للتعبئة", "Click to fill in") } else { s.text }
+                v.text_box("x", shown, .Fill, .Fixed(20.0 * z), v.style(ui.Style {
+                    font: ui.Font.aligned(13.0 * z, if empty || s.kind == .Comment || has_arabic(shown) { ui.FACE_REGULAR } else { ui.FACE_MONO }, .Center), color: .Some(if empty { l.soft } else { l.text })
+                }))
+                v.decorative()
+            }
+        }
+        // The shape's own label says all of this; left visible, it would take the press.
+        v.decorative()
+    }
+}
+
+/// The code font draws Arabic letters stretched apart.
+pub fn has_arabic(s: str) -> bool {
+    for c in s.chars() { let u: u32 = c; if u >= 0x600 && u < 0x780 { return true } }
+    false
+}
+
+priv fn output(a: App, l: Look, mut v: ui.View<Msg>) {
+    v.col("out", ui.Box { style: v.style(ui.Style { bg: .Some(l.panel) }), w: .Fixed(340.0), h: .Fill }) { mut v =>
+        v.col("tabs", ui.Box { h: .Hug, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
+            choices(mut v, l, "c", [a.say("الشاشة", "Console"), a.say("المتغيرات", "Variables"), a.say("التتبع", "Trace"), a.say("الكود", "Code")], match a.panel { .Console => 0, .Values => 1, .Trace => 2, .Source => 3 }) { i =>
+                Msg.Show(if i == 0 { .Console } else if i == 1 { .Values } else if i == 2 { .Trace } else { .Source })
+            }
+        }
+        divider(mut v, l, "d")
+        match a.panel {
+            .Console => console(a, l, mut v)
+            .Values => values(a, l, mut v)
+            .Trace => trace_table(a, l, mut v)
+            .Source => source(a, l, mut v)
+        }
+    }
+}
+
+priv fn blank(mut v: ui.View<Msg>, l: Look, symbol: str, title: str, text: str) {
+    v.col("blank", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.all(28.0) }) { mut v =>
+        icon(mut v, "i", symbol, 30.0, l.soft)
+        words(mut v, "t", title, 15.0, ui.FACE_SEMIBOLD, l.text)
+        v.text_box("n", text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(l.soft) }))
+    }
+}
+
+priv fn console(a: App, l: Look, mut v: ui.View<Msg>) {
+    v.row("pace", ui.Box { h: .Hug, pad: ui.Insets.xy(12.0, 8.0), gap: 8.0, align: .Center }) { mut v =>
+        words(mut v, "l", a.say("السرعة", "Speed"), 12.0, ui.FACE_REGULAR, l.soft)
+        let names: Vec<str> = if a.lang == .Arabic { ["بطيئة", "متوسطة", "سريعة", "فورية"] } else { ["Slow", "Medium", "Fast", "Instant"] }
+        choices(mut v, l, "c", names, match a.pace { .Slow => 0, .Medium => 1, .Fast => 2, .Instant => 3 }) { i =>
+            Msg.Speed(match i { 0 => .Slow, 1 => .Medium, 2 => .Fast, _ => .Instant })
+        }
+    }
+    let .Some(vm) = a.vm else {
+        if a.code.issues.is_empty() { blank(mut v, l, "play.circle", a.say("جاهز للتشغيل", "Ready to Run"), a.say("ما يعرضه المخطط يظهر هنا.", "What the chart shows appears here.")) }
+        else { blank(mut v, l, "exclamationmark.triangle", a.say("في أشكال تحتاج تعديل", "Some Shapes Need Attention"), a.say("الأشكال الحمراء فيها أخطاء. اضغط أي واحد لتعرف السبب.", "Shapes in red have mistakes. Click one to see why.")) }
+        return
+    }
+    v.scroll("talk", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("in", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+            // The newest lines matter; older ones stay out of the drawing.
+            let from = if vm.lines.len() > 200 { vm.lines.len() - 200 } else { 0 }
+            for i in from..vm.lines.len() {
+                let mine = vm.lines[i].mine
+                v.row_ix(i, ui.Box { h: .Hug, justify: if mine { .End } else { .Start } }) { mut v =>
+                    let st = v.style(ui.Style { radius: 11.0, bg: .Some(if mine { l.accent } else { l.raised }), color: .Some(if mine { rgb(0xffffff) } else { l.text }), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(11.0, 6.0) })
+                    v.col("b", ui.Box { style: st, w: .Hug, h: .Hug, max_w: 270.0 }) { mut v =>
+                        v.text("t", vm.lines[i].text, v.style(ui.Style { color: .Some(if mine { rgb(0xffffff) } else { l.text }), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+                    }
+                }
+            }
+            match vm.status {
+                .Done => words(mut v, "end", a.say("انتهى التنفيذ.", "Finished."), 12.0, ui.FACE_REGULAR, l.soft)
+                .Failed(p) => warning(mut v, l, "bad", p.show(a.lang))
+                .AtBreak => words(mut v, "end", a.say("توقف عند نقطة التوقف.", "Paused at a breakpoint."), 12.0, ui.FACE_REGULAR, l.soft)
+                _ => {}
+            }
+        }
+    }
+    if vm.status is .Waiting(ty) {
+        divider(mut v, l, "d")
+        v.col("ask", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
+            if a.refused is .Some(p) { warning(mut v, l, "bad", p.show(a.lang)) }
+            v.row("row", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let st = v.style(ui.Style { radius: 6.0, bg: .Some(l.back), border_w: 1.0, border: .Some(l.line), color: .Some(if a.answer.is_empty() { l.soft } else { l.text }), caret_ink: .Some(l.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+                v.field("answer", ty.label(a.lang), a.answer, ui.FieldSpec { h: .Fixed(32.0), style: st }) { move s => Msg.Typed(s) }
+                v.on_key(.Enter, ui.Mods {}, .Answer)
+                push(mut v, l, "send", a.say("إرسال", "Send"), .Main, .Answer)
+            }
+        }
+    }
+}
+
+priv fn values(a: App, l: Look, mut v: ui.View<Msg>) {
+    let .Some(vm) = a.vm else {
+        blank(mut v, l, "shippingbox", a.say("لا توجد متغيرات بعد", "No Variables Yet"), a.say("شغّل المخطط أو نفذه خطوة خطوة لترى القيم تتغير.", "Run or step through the chart to watch values change."))
+        return
+    }
+    v.scroll("vals", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("in", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+            // The function running now comes first. Deep recursion shows its latest calls.
+            let shown = std.num.min(vm.frames.len(), 12)
+            for k in 0..shown {
+                let f = vm.frames.len() - 1 - k
+                let unit = vm.frames[f].unit
+                words(mut v, "h$k", if unit == 0 { a.say("الرئيسية", "Main") } else { a.code.units[unit].name }, 13.0, ui.FACE_SEMIBOLD, l.text)
+                let before = previous(a, f)
+                for s in 0..a.code.units[unit].slots.len() {
+                    let now = vm.frames[f].vars[s].text()
+                    let changed = before.len() > s && before[s] != now
+                    cell(a, l, vm, f, s, k, changed, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// Values of frame `f` one step ago, to mark what just changed.
+priv fn previous(a: App, f: u64) -> Vec<str> {
+    let n = a.trail.len()
+    if n == 0 || a.trail[n - 1].frames.len() <= f { return [] }
+    [x.text() for x in a.trail[n - 1].frames[f].vars]
+}
+
+priv fn cell(a: App, l: Look, vm: Vm, f: u64, s: u64, k: u64, changed: bool, mut v: ui.View<Msg>) {
+    let unit = vm.frames[f].unit
+    let ty = a.code.units[unit].slots[s].ty
+    let name = a.code.units[unit].slots[s].name.clone()
+    let ink = l.accent
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if changed { ui.Color.over_srgb(l.panel, ink, 0.16) } else { l.back }) })
+    v.col("v$k.$s", ui.Box { style: st, h: .Hug, gap: 6.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+        v.row("r", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            words(mut v, "n", name, 13.0, ui.FACE_MONO, l.text)
+            words(mut v, "t", ty.base.label(a.lang), 11.0, ui.FACE_REGULAR, l.soft)
+            v.space()
+            if !ty.array {
+                let unset = vm.frames[f].vars[s] is .Unset
+                let text = vm.frames[f].vars[s].text()
+                words(mut v, "x", if unset { a.say("بلا قيمة", "No value") } else { short(text) }, 13.0, if unset { ui.FACE_REGULAR } else { ui.FACE_MONO }, if unset { l.soft } else { ink })
+            }
+        }
+        if vm.frames[f].vars[s] is .Arr(h) {
+            let n = std.num.min(vm.heap[h].items.len(), 60)
+            let row: u64 = 0
+            while row * 5 < n {
+                v.row_ix(row, ui.Box { h: .Hug, gap: 4.0, style: v.style(ui.Style { direction: .LeftToRight }) }) { mut v =>
+                    for i in row * 5..std.num.min(row * 5 + 5, n) {
+                        v.col_ix(i, ui.Box { style: v.style(ui.Style { radius: 5.0, bg: .Some(l.raised) }), w: .Fixed(55.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+                            words(mut v, "i", "$i", 10.0, ui.FACE_REGULAR, l.soft)
+                            words(mut v, "x", if vm.heap[h].items[i] is .Unset { "—" } else { short(vm.heap[h].items[i].text()) }, 12.0, ui.FACE_MONO, ink)
+                        }
+                    }
+                }
+                row += 1
+            }
+        }
+    }
+}
+
+priv fn short(s: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        if n == 18 { out.push("…"); return out }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+priv fn source(a: App, l: Look, mut v: ui.View<Msg>) {
+    v.col("langs", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        let k: u64 = 0
+        for i in 0..TARGETS.len() { if TARGETS[i] == a.target { k = i } }
+        choices(mut v, l, "a", [TARGETS[i].label(a.lang) for i in 0..4], k) { i => Msg.Language(TARGETS[i]) }
+        v.row("b", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            choices(mut v, l, "c", [TARGETS[i].label(a.lang) for i in 4..8], if k >= 4 { k - 4 } else { 99 }) { i => Msg.Language(TARGETS[i + 4]) }
+            push(mut v, l, "copy", a.say("نسخ", "Copy"), .Main, .Copy)
+        }
+    }
+    let made = listing(a.program, a.code, a.target, a.lang)
+    let text = made.text.clone()
+    let lit = if a.vm is .Some(vm) { vm.at } else if a.sel is .Shape(id) { id } else { 0 }
+    if !a.code.issues.is_empty() { blank(mut v, l, "chevron.left.forwardslash.chevron.right", a.say("الكود غير جاهز", "Code Isn’t Ready"), text); return }
+    let ltr = a.target != .Pseudo || a.lang == .English
+    v.scroll("src", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let st = v.style(ui.Style { direction: if ltr { .LeftToRight } else { .Inherit } })
+        v.col("in", ui.Box { style: st, h: .Hug, gap: 0.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+            let lines = text.lines()
+            for i in 0..std.num.min(lines.len(), 700) {
+                // Leading spaces become padding, so wrapped lines keep their indent.
+                let body = lines[i].trim_start()
+                let indent = (lines[i].len() - body.len()).to_f32() * 6.6
+                let id = if i < made.marks.len() { made.marks[i] } else { 0 }
+                let on = id != 0 && id == lit
+                let st = v.style(ui.Style { radius: 4.0, bg: .Some(if on { ui.Color.over_srgb(l.panel, l.accent, 0.18) } else { ui.Color.clear() }), hover_bg: if id != 0 && !on { .Some(l.raised) } else { .None } })
+                let pad = if ltr { ui.Insets { left: indent + 4.0, right: 4.0 } } else { ui.Insets { left: 4.0, right: indent + 4.0 } }
+                v.row_ix(i, ui.Box { style: st, h: .Hug, min_h: 18.0, pad }) { mut v =>
+                    if id != 0 { v.on_click(.Reach(id)); v.describe_label(body) }
+                    code_line(mut v, l, "t", body, ltr)
+                    if id != 0 { v.decorative() }
+                }
+            }
+        }
+    }
+}
+
+/// Which line of the code shown belongs to a shape.
+pub fn App.line_of(a: App, id: u64) -> Option<u64> {
+    let made = listing(a.program, a.code, a.target, a.lang)
+    for i in 0..made.marks.len() { if made.marks[i] == id { return .Some(i) } }
+    .None
+}
+
+const TRACE_COLUMNS: u64 = 4
+const TRACE_SHOWN: u64 = 150
+
+/// Every change to the variables of the function on screen, one row a step.
+priv fn trace_table(a: App, l: Look, mut v: ui.View<Msg>) {
+    let rows: Vec<u64> = []
+    for i in 0..a.rows.len() { if a.rows[i].unit == a.func { rows.push(i) } }
+    if rows.is_empty() || a.func >= a.code.units.len() {
+        blank(mut v, l, "tablecells", a.say("جدول التتبع فارغ", "Nothing Traced Yet"), a.say("شغّل المخطط، وسيُسجَّل هنا كل تغيّر في المتغيرات خطوة خطوة.", "Run the chart, and every change to a variable is recorded here, step by step."))
+        return
+    }
+    let slots = a.code.units[a.func].slots.clone()
+    let n = std.num.min(slots.len(), TRACE_COLUMNS)
+    v.row("th", ui.Box { style: v.style(ui.Style { bg: .Some(l.raised) }), h: .Fixed(30.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        column(mut v, "n", a.say("الخطوة", "Step"), .Fixed(48.0), ui.FACE_REGULAR, l.soft)
+        for s in 0..n { column(mut v, "c$s", short(slots[s].name), .Fill, ui.FACE_SEMIBOLD, l.text) }
+    }
+    v.scroll("trace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("in", ui.Box { h: .Hug }) { mut v =>
+            for r in (if rows.len() > TRACE_SHOWN { rows.len() - TRACE_SHOWN } else { 0 })..rows.len() {
+                let row = a.rows[rows[r]].clone()
+                let on = a.sel == .Shape(row.id)
+                let st = v.style(ui.Style { bg: .Some(if on { ui.Color.over_srgb(l.panel, l.accent, 0.10) } else { l.panel }), hover_bg: .Some(l.raised) })
+                v.row_ix(r, ui.Box { style: st, h: .Fixed(28.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.on_click(.Reach(row.id))
+                    let said: Vec<str> = []
+                    for s in 0..std.num.min(slots.len(), row.cells.len()) { if row.hot[s] { said.push("${slots[s].name} = ${row.cells[s]}") } }
+                    v.describe_label("${row.step}: ${std.text.join(said, ", ")}")
+                    column(mut v, "n", "${row.step}", .Fixed(48.0), ui.FACE_REGULAR, l.soft)
+                    for s in 0..n {
+                        let hot = row.hot[s]
+                        column(mut v, "c$s", if row.cells[s].is_empty() { "–" } else { row.cells[s] }, .Fill, if hot { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if hot { l.accent } else { l.soft })
+                    }
+                    v.decorative()
+                }
+            }
+        }
+    }
+    let extra = if slots.len() > n { a.say("تظهر أول $n متغيرات. البقية في «المتغيرات».", "The first $n variables are shown. The rest are in Variables.") } else { "" }
+    if a.rows.len() >= ROW_LIMIT { extra = a.say("يعرض الجدول بداية التشغيل فقط لأنه طويل.", "Only the start of this long run is traced.") }
+    if !extra.is_empty() { v.col("more", ui.Box { h: .Hug, pad: ui.Insets.xy(12.0, 8.0) }) { mut v => note(mut v, l, "t", extra) } }
+}
+
+priv fn column(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, face: u8, ink: ui.Color) {
+    v.text_box(key, text, w, .Fixed(18.0), v.style(ui.Style { font: ui.Font.aligned(12.0, face, .Center), color: .Some(ink) }))
+}
+
+priv fn exercise_list(a: App, l: Look, mut v: ui.View<Msg>) {
+    sheet(a, l, "xs", mut v) { mut v =>
+        heading(mut v, l, "h", a.say("تمارين", "Exercises"))
+        let all = lessons()
+        note(mut v, l, "n", a.say("من الأسهل إلى الأصعب. حللت ${a.solved.len()} من ${all.len()}.", "From easiest to hardest. You’ve solved ${a.solved.len()} of ${all.len()}."))
+        for i in 0..all.len() {
+            let done = a.solved.contains(all[i].key)
+            let name = all[i].name(a.lang)
+            let st = v.style(ui.Style { radius: 7.0, bg: .Some(l.raised), hover_bg: .Some(l.line) })
+            v.row("x$i", ui.Box { style: st, h: .Fixed(32.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.on_click(.Ask(.Exercise(i)))
+                v.describe_label("${i + 1}. $name${if done { a.say("، محلول", ", solved") } else { "" }}")
+                caption(mut v, "n", "${i + 1}", 13.0, ui.FACE_REGULAR, l.soft)
+                caption(mut v, "t", name, 13.0, ui.FACE_MEDIUM, l.text)
+                v.space()
+                if done { icon(mut v, "ok", "checkmark.circle.fill", 14.0, l.ink(.Output)) }
+            }
+        }
+        push(mut v, l, "x", a.say("إلغاء", "Cancel"), .Quiet, .Cancel, true)
+    }
+}
+
+priv fn export_sheet(a: App, l: Look, mut v: ui.View<Msg>) {
+    sheet(a, l, "xp", mut v) { mut v =>
+        heading(mut v, l, "h", a.say("تصدير المخطط", "Export Flowchart"))
+        note(mut v, l, "n", a.say("الصورة للدالة الظاهرة أمامك، وملف PDF فيه صفحة لكل دالة.", "The image shows the function on screen. The PDF has a page for each function."))
+        push(mut v, l, "png", a.say("صورة PNG", "PNG Image"), .Plain, .Picture, true)
+        push(mut v, l, "pdf", a.say("ملف PDF", "PDF Document"), .Plain, .Pages, true)
+        push(mut v, l, "x", a.say("إلغاء", "Cancel"), .Quiet, .Cancel, true)
+    }
+}
+
+priv fn sheet(a: App, l: Look, key: str, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let scrim = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.32)), overlay: true, blocks_input: true })
+    v.col(key, ui.Box { style: scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Cancel)
+        let card = v.style(ui.Style { radius: 12.0, bg: .Some(l.panel), border_w: 1.0, border: .Some(l.line), overlay: true, blocks_input: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.3 })
+        v.col("card", ui.Box { style: card, w: .Fixed(380.0), h: .Hug, gap: 12.0, pad: ui.Insets.all(20.0) }, body)
+    }
+}
+
+priv fn example_list(a: App, l: Look, mut v: ui.View<Msg>) {
+    sheet(a, l, "ex", mut v) { mut v =>
+        heading(mut v, l, "h", a.say("افتح مثالاً", "Open an Example"))
+        let list = examples()
+        for i in 0..list.len() { push(mut v, l, "e$i", if a.lang == .Arabic { list[i].title } else { list[i].english }, .Plain, .Ask(.Example(i)), true) }
+        push(mut v, l, "x", a.say("إلغاء", "Cancel"), .Quiet, .Cancel, true)
+    }
+}
+
+priv fn unsaved(a: App, l: Look, then: Then, mut v: ui.View<Msg>) {
+    sheet(a, l, "un", mut v) { mut v =>
+        heading(mut v, l, "h", a.say("هل تريد حفظ التغييرات؟", "Save your changes?"))
+        note(mut v, l, "n", a.say("ستضيع إذا لم تحفظها.", "They’ll be lost if you don’t save them."))
+        push(mut v, l, "s", a.say("حفظ", "Save"), .Main, .SaveFirst, true)
+        push(mut v, l, "g", a.say("عدم الحفظ", "Don’t Save"), .Danger, .Go(then), true)
+        push(mut v, l, "c", a.say("إلغاء", "Cancel"), .Plain, .Cancel, true)
+    }
+}
+
+priv fn toast(a: App, l: Look, mut v: ui.View<Msg>) {
+    v.col("toast", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false }), w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(24.0) }) { mut v =>
+        let st = v.style(ui.Style { radius: 10.0, bg: .Some(l.text), color: .Some(l.back) })
+        v.row("in", ui.Box { style: st, w: .Hug, h: .Hug, max_w: 520.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+            v.on_click(.Dismiss)
+            words(mut v, "t", a.notice, 13.0, ui.FACE_MEDIUM, l.back)
+        }
+    }
+}

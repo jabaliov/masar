@@ -1,0 +1,41 @@
+# Contributing
+
+Bug reports, ideas and pull requests are welcome, in English or Arabic.
+
+If a chart doesn't run the way you expect, attach its `.fprg` file and say what you expected to see. Please check that it holds nothing private first.
+
+## Set up
+
+You need a Mac with Apple silicon, macOS 15 or later, Xcode's command line tools, and [Blood](https://github.com/anomalyco/blood) 0.0.28.
+
+```bash
+blood check      # types and rules
+blood test       # all tests
+mac/build.sh     # builds dist/Masar.app
+```
+
+## What each file does
+
+| File | Contents |
+|---|---|
+| `model.blood` | Charts, shapes and functions |
+| `expr.blood`, `compile.blood`, `vm.blood` | Reading expressions, checking a chart, and running it |
+| `explain.blood` | The sentence that explains each step |
+| `codegen.blood` | Code in every language |
+| `lessons.blood`, `samples.blood` | Exercises and examples |
+| `fprg.blood` | Opening and saving `.fprg` files |
+| `layout.blood`, `picture.blood` | Placing the shapes, and exporting PNG and PDF |
+| `app.blood`, `view.blood`, `look.blood`, `main.blood` | The window |
+| `tool.blood` | The Terminal commands |
+| `mac/` | Icon, app information, build script, and a small bridge to macOS |
+| `*_tests.blood` | Tests |
+
+## Before a pull request
+
+- `blood check`, `blood test` and `./scripts/check-privacy.sh` pass.
+- Every text has English and Arabic.
+- Generated code gives the same result as running the chart.
+- New screens follow Apple's Human Interface Guidelines, in both languages and in light and dark.
+- Don't add charts from other sites unless their license allows it.
+
+An exercise is a good first contribution: they are all in `lessons.blood`, each with its text, three hints and tests.

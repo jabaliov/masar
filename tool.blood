@@ -1,0 +1,54 @@
+/// Command line use: run a chart, or print its code, without opening a window.
+namespace masar
+
+/// `masar --run FILE` reads answers from standard input. `masar --code LANGUAGE FILE` prints source.
+/// `masar --export FILE OUT.png` or `OUT.pdf` draws the chart.
+pub fn command_line(args: Vec<str>) -> u8 needs { std.sys.Host, Bridge } fails { std.sys.IoError, std.Malformed } {
+    let run = args.len() == 2 && args[0] == "--run"
+    let print = args.len() == 3 && args[0] == "--code"
+    let draw = args.len() == 3 && args[0] == "--export"
+    if !run && !print && !draw {
+        std.sys.Stdio.eprintln("masar --run FILE\nmasar --code python|javascript|java|c#|c++|swift|blood|pseudo FILE\nmasar --export FILE OUT.png|OUT.pdf")
+        return 2
+    }
+    let bytes = std.sys.Fs.read(if draw { args[1] } else { args[args.len() - 1] })?
+    let p = load(bytes) catch { e => { std.sys.Stdio.eprintln(e.message(.English)); return 1 } }
+    if draw {
+        let pdf = args[2].ends_with(".pdf")
+        // Masar's own files are in Arabic when their title is.
+        let failed = Bridge.draw(pages(p, if has_arabic(p.title) { .Arabic } else { .English }), std.bytes.of_str(args[2]), if pdf { 1 } else { 0 })
+        if failed != 0 { std.sys.Stdio.eprintln("The picture couldn't be saved.") }
+        return failed.to_u8()
+    }
+    let code = compile(p)
+    for issue in code.issues { std.sys.Stdio.eprintln("${p.funcs[issue.func].name}: ${issue.why.show(.English)}") }
+    if !code.issues.is_empty() { return 1 }
+    if print {
+        for t in TARGETS {
+            if same(t.label(.English), args[1]) { std.sys.Stdio.write_out(generate(p, code, t, .English))?; return 0 }
+        }
+        std.sys.Stdio.eprintln("Unknown language: ${args[1]}")
+        return 2
+    }
+    let answers = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?.lines()
+    let next: u64 = 0
+    let shown: u64 = 0
+    let vm = Vm.start(code, 1)
+    while true {
+        vm.run(code, 10_000)
+        // The console drops old lines, so print and clear as it goes.
+        for l in vm.lines { if !l.mine { std.sys.Stdio.write_out(if l.open { l.text.clone() } else { "${l.text}\n" })?; shown += 1 } }
+        vm.lines.clear()
+        match vm.status {
+            .Done => return 0
+            .Failed(why) => { std.sys.Stdio.eprintln(why.show(.English)); return 1 }
+            .Waiting(_) => {
+                if next >= answers.len() { std.sys.Stdio.eprintln("No more input."); return 1 }
+                vm.answer(code, answers[next]) catch { why => { std.sys.Stdio.eprintln(why.show(.English)); return 1 } }
+                next += 1
+            }
+            _ => {}
+        }
+    }
+    0
+}

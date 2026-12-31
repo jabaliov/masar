@@ -1,0 +1,1033 @@
+/// Turns a checked program into source code that runs as is.
+namespace masar
+
+@derive(Copy, Eq, Show)
+pub enum Target { Python, JavaScript, Java, CSharp, Cpp, Swift, Blood, Pseudo }
+
+pub const TARGETS: [Target; 8] = [.Python, .JavaScript, .Java, .CSharp, .Cpp, .Swift, .Blood, .Pseudo]
+
+pub fn Target.label(t: Target, lang: Speech) -> str {
+    match t {
+        .Python => "Python", .JavaScript => "JavaScript", .Java => "Java", .CSharp => "C#", .Cpp => "C++", .Swift => "Swift", .Blood => "Blood"
+        .Pseudo => if lang == .Arabic { "خوارزمية" } else { "Pseudo" }
+    }
+}
+
+priv struct Gen {
+    t: Target
+    out: str = ""
+    pad: u64 = 0
+    scope: Scope = Scope {}
+    unit: u64 = 0
+    /// Helpers the body turned out to need.
+    input: bool = false
+    show: bool = false
+    maths: bool = false
+    random: bool = false
+    remainder: bool = false
+    bytes: bool = false
+    /// What the function being written does in Blood, and what each function is known to do.
+    does: u64 = 0
+    known: Vec<u64> = []
+    /// The shape being written, and the shape behind each line so far.
+    now: u64 = 0
+    marks: Vec<u64> = []
+}
+
+/// Source text with the shape each line came from; 0 for lines no shape wrote.
+pub struct Listing { text: str, marks: Vec<u64> = [] }
+
+const PYTHON_WORDS: [str; 53] = [
+    "and", "as", "assert", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from",
+    "global", "if", "import", "in", "is", "lambda", "none", "nonlocal", "not", "or", "pass", "raise", "return", "try",
+    "while", "with", "yield", "print", "input", "str", "float", "bool", "range", "math", "random", "ord", "chr", "list",
+    "sum", "main", "true", "false", "async", "await", "int", "len", "abs", "format", "match",
+]
+const C_WORDS: [str; 206] = [
+    "abstract", "auto", "bool", "break", "byte", "case", "catch", "char", "class", "const", "continue", "decimal", "default",
+    "delete", "do", "double", "else", "enum", "extern", "final", "finally", "float", "for", "func", "function", "goto", "if",
+    "implements", "import", "in", "inout", "int", "interface", "internal", "is", "let", "long", "namespace", "new", "null",
+    "object", "operator", "out", "override", "package", "params", "private", "protected", "public", "ref", "register",
+    "return", "sbyte", "self", "short", "signed", "static", "string", "struct", "super", "switch", "template", "this",
+    "throw", "throws", "try", "typedef", "uint", "union", "unsigned", "using", "var", "virtual", "void", "volatile", "while",
+    "with", "yield", "system", "console", "math", "scanner", "print", "readline", "vector", "cout", "cin", "endl", "std",
+    "main", "nil", "guard", "extension", "protocol", "where", "show", "input", "rng", "alignas", "alignof", "and", "and_eq",
+    "any", "arguments", "as", "asm", "assert", "associatedtype", "async", "await", "base", "bitand", "bitor", "boolean",
+    "buffer", "char8_t", "char16_t", "char32_t", "checked", "compl", "concept", "consteval", "constexpr", "constinit",
+    "const_cast", "co_await", "co_return", "co_yield", "debugger", "decltype", "defer", "deinit", "delegate", "dynamic_cast",
+    "eval", "event", "explicit", "export", "extends", "fallthrough", "false", "fileprivate", "fixed", "foreach", "friend",
+    "implicit", "init", "inline", "instanceof", "integer", "lock", "mutable", "native", "noexcept", "not", "not_eq",
+    "nullptr", "or", "or_eq", "process", "readonly", "reinterpret_cast", "repeat", "require", "requires", "rethrows",
+    "sealed", "sizeof", "stackalloc", "static_assert", "static_cast", "strictfp", "subscript", "synchronized",
+    "thread_local", "transient", "true", "typealias", "typeid", "typename", "typeof", "ulong", "unchecked", "undefined",
+    "unsafe", "ushort", "wchar_t", "xor", "xor_eq", "rand", "pow", "fixed_text", "abs", "sqrt", "sin", "cos", "tan", "asin",
+    "acos", "atan", "log", "log10", "fmod", "convert", "array", "program",
+]
+
+const BLOOD_WORDS: [str; 41] = [
+    "break", "const", "continue", "else", "ensures", "enum", "fail", "fails", "false", "fn", "for", "if", "import", "in", "is", "let",
+    "loop", "match", "move", "mut", "namespace", "needs", "priv", "pub", "requires", "return", "self", "struct", "test", "true", "while",
+    "std", "main", "input", "sign", "random", "str", "vec", "char_at", "char_of", "code_of",
+]
+
+/// Effects a Blood function has to declare.
+const PRINTS: u64 = 1
+const READS: u64 = 2
+const PARSES_WHOLE: u64 = 4
+const PARSES_REAL: u64 = 8
+const DRAWS: u64 = 16
+
+/// The declared spelling of a name, moved off words the language keeps for itself.
+priv fn Gen.name(g: Gen, raw: str) -> str {
+    let name = raw.trim()
+    if g.t == .Pseudo { return name }
+    if g.scope.slot(name) is .Some(i) { name = g.scope.slots[i].name.clone() }
+    let key = std.text.ascii_lower_str(name)
+    if g.t == .Python { for w in PYTHON_WORDS { if w == key { return "${name}_" } } }
+    else if g.t == .Blood { for w in BLOOD_WORDS { if w == key { return "${name}_" } } }
+    else { for w in C_WORDS { if w == key { return "${name}_" } } }
+    name
+}
+
+priv fn Gen.func(g: Gen, raw: str) -> str {
+    for i in 0..g.scope.funcs.len() {
+        if same(g.scope.funcs[i].name, raw) {
+            if i == 0 { return if g.t == .Java || g.t == .Python || g.t == .JavaScript || g.t == .Swift || g.t == .Cpp || g.t == .Blood { "main" } else { "Main" } }
+            // A function may not share a name with a variable where it is called.
+            let name = g.name(g.scope.funcs[i].name)
+            return if g.scope.slot(raw) is .Some(_) { "${name}Function" } else { name }
+        }
+    }
+    raw.clone()
+}
+
+priv fn Gen.type_name(g: Gen, ty: Type) -> str {
+    match g.t {
+        .Java => match ty { .Integer => "long", .Real => "double", .Text => "String", .Bool => "boolean" }
+        .CSharp => match ty { .Integer => "long", .Real => "double", .Text => "string", .Bool => "bool" }
+        .Cpp => match ty { .Integer => "long long", .Real => "double", .Text => "string", .Bool => "bool" }
+        .Swift => match ty { .Integer => "Int", .Real => "Double", .Text => "String", .Bool => "Bool" }
+        .Blood => match ty { .Integer => "i64", .Real => "f64", .Text => "str", .Bool => "bool" }
+        _ => ty.label(.Arabic)
+    }
+}
+
+priv fn Gen.zero(g: Gen, ty: Type) -> str {
+    match ty {
+        .Integer => "0", .Real => "0.0", .Text => "\"\"", .Bool => if g.t == .Python { "False" } else { "false" }
+    }
+}
+
+priv fn Gen.line(mut g: Gen, s: str) {
+    if !s.is_empty() { for _ in 0..g.pad { g.out.push("    ") } }
+    g.out.push(s)
+    g.out.push("\n")
+    g.marks.push(g.now)
+}
+
+priv fn quoted(s: str, t: Target) -> str {
+    let out = "\""
+    for c in s.chars() {
+        let u: u32 = c
+        if u == '"' { out.push("\\\"") }
+        else if u == '\\' { out.push("\\\\") }
+        else if u == '\n' { out.push("\\n") }
+        else if u == '\r' { out.push("\\r") }
+        else if u == '\t' { out.push("\\t") }
+        else if u == '$' && t == .Blood { out.push("$$$$") }
+        else { out.push_char(c) }
+    }
+    out.push("\"")
+    // Text literals in C++ are pointers until made strings.
+    if t == .Cpp { "string($out)" } else { out }
+}
+
+/// A piece of source with how tightly it binds: 1 or, 2 and, 3 equality, 4 order, 5 sum, 6 product, 7 unary, 9 whole.
+/// `quote` marks a text literal, which can take more pieces inside it; `place` marks a variable or an array's item.
+priv struct Bit { s: str, bind: u64, ty: Ty, quote: bool = false, place: bool = false }
+
+priv fn Bit.at(b: Bit, floor: u64) -> str { if b.bind < floor { "(${b.s})" } else { b.s.clone() } }
+
+priv fn digits_only(s: str) -> bool {
+    for c in s.chars() { let u: u32 = c; if u < '0' || u > '9' { return false } }
+    true
+}
+
+/// Whether source mentions no variable or call, so every operand is a literal.
+priv fn bare(s: str) -> bool {
+    for c in s.chars() { let u: u32 = c; if letter(u) && u != 'L' { return false } }
+    true
+}
+
+/// Blood gives a number its type from where it is used; a sum of bare literals in a text has nowhere to get it from.
+priv fn typed(b: Bit) -> Bit {
+    if b.ty.array || (b.ty.base != .Integer && b.ty.base != .Real) { return b.clone() }
+    let out = ""
+    let state: u64 = 0
+    for c in b.s.chars() {
+        let u: u32 = c
+        if letter(u) && u != 'e' { return b.clone() }
+        let part = (u >= '0' && u <= '9') || u == '.' || u == 'e'
+        if state == 0 && part { state = 1 }
+        if state == 1 && !part { state = 2; out.push(if b.ty.base == .Real { "f64" } else { "i64" }) }
+        out.push_char(c)
+    }
+    if state == 1 { out.push(if b.ty.base == .Real { "f64" } else { "i64" }) }
+    Bit { s: out, bind: b.bind, ty: b.ty }
+}
+
+/// A Blood number as f64.
+priv fn floating(b: Bit) -> Bit {
+    if b.ty.base == .Real { return b.clone() }
+    let ty = Ty { base: .Real }
+    if digits_only(if b.s.starts_with("-") { b.s[1..].clone() } else { b.s.clone() }) { return Bit { s: "${b.s}.0", bind: b.bind, ty } }
+    Bit { s: "${typed(b).at(9)}.to_f64()", bind: 9, ty }
+}
+
+/// What a value looks like inside a Blood text literal.
+priv fn piece(b: Bit) -> str {
+    if b.quote { return b.s[1..b.s.len() - 1].clone() }
+    "$${${typed(b).s}}"
+}
+
+priv fn Gen.real(g: Gen, b: Bit) -> str {
+    if g.t == .Blood { return floating(b).at(6) }
+    if b.ty.base == .Real { return b.at(6) }
+    match g.t { .Java | .CSharp | .Cpp => "(double) ${b.at(7)}", .Swift => "Double(${b.s})", _ => b.at(6) }
+}
+
+/// Text of any value, spelled the way the console here shows it.
+priv fn Gen.textual(mut g: Gen, b: Bit) -> str {
+    if b.ty.base == .Text { return b.at(5) }
+    match g.t {
+        .Python => if b.ty.base == .Bool { "str(${b.s}).lower()" } else { "str(${b.s})" }
+        .JavaScript | .Swift => "String(${b.s})"
+        .Java => "String.valueOf(${b.s})"
+        .CSharp => if b.ty.base == .Bool { "(${b.s} ? \"true\" : \"false\")" } else { "${b.at(9)}.ToString()" }
+        .Cpp => { g.show = true; "show(${b.s})" }
+        .Blood => "\"${piece(b)}\""
+        .Pseudo => b.at(5)
+    }
+}
+
+/// Converts for storing in `want`; a Real loses its fraction going into an Integer.
+priv fn Gen.fit(mut g: Gen, b: Bit, want: Type) -> str {
+    // Storing a text in Blood would otherwise move it out of the variable it came from.
+    if g.t == .Blood && b.place && !b.ty.array && want == .Text { return "${b.s}.clone()" }
+    if b.ty.array || b.ty.base == want { return b.s.clone() }
+    if g.t == .Blood { return if want == .Real { floating(b).s } else { "${typed(b).at(9)}.to_i64()" } }
+    if want == .Real { return if g.t == .Swift { "Double(${b.s})" } else { b.s.clone() } }
+    match g.t {
+        .Python => "int(${b.s})"
+        .JavaScript => "Math.trunc(${b.s})"
+        .Java | .CSharp => "(long) ${b.at(7)}"
+        .Cpp => "(long long) ${b.at(7)}"
+        .Swift => "Int(${b.s})"
+        _ => b.s.clone()
+    }
+}
+
+priv fn Gen.index(g: Gen, b: Bit) -> str {
+    let real = b.ty.base == .Real
+    match g.t {
+        .Java => "(int) ${b.at(7)}"
+        .CSharp => if real { "(long) ${b.at(7)}" } else { b.s.clone() }
+        .Python => if real { "int(${b.s})" } else { b.s.clone() }
+        .JavaScript => if real { "Math.trunc(${b.s})" } else { b.s.clone() }
+        .Swift => if real { "Int(${b.s})" } else { b.s.clone() }
+        .Cpp => if real { "(long long) ${b.at(7)}" } else { b.s.clone() }
+        .Blood => if digits_only(b.s) { b.s.clone() } else { "${typed(b).at(9)}.to_u64()" }
+        .Pseudo => b.s.clone()
+    }
+}
+
+priv fn Gen.bit(mut g: Gen, e: Expr, i: u64) -> Bit fails { Problem } {
+    let ty = type_of(e, i, g.scope)?
+    match e.nodes[i] {
+        .Int(n) => Bit { s: if (g.t == .Java || g.t == .CSharp) && (n > 2_147_483_647 || n < -2_147_483_648) { "${n}L" } else { "$n" }, bind: 9, ty }
+        .Real(x) => {
+            let s = ""
+            s.push_f64_shortest(x)
+            if !s.contains(".") && !s.contains("e") { s.push(".0") }
+            if g.t == .Blood && !s.contains(".") { s = s.replace("e", ".0e") }
+            if x == 3.141592653589793 {
+                match g.t {
+                    .Python => { g.maths = true; s = "math.pi" }
+                    .JavaScript | .Java | .CSharp => s = "Math.PI"
+                    .Cpp => { g.maths = true; s = "M_PI" }
+                    .Swift => s = "Double.pi"
+                    .Blood => s = "std.f64.PI"
+                    .Pseudo => s = "pi"
+                }
+            }
+            Bit { s, bind: 9, ty }
+        }
+        .Text(t) => Bit { s: quoted(t, g.t), bind: 9, ty, quote: true }
+        .Bool(b) => Bit { s: if g.t == .Python { if b { "True" } else { "False" } } else { "$b" }, bind: 9, ty }
+        .Name(n) => Bit { s: g.name(n), bind: 9, ty, place: true }
+        .Item { name, at } => { let ix = g.bit(e, at)?; Bit { s: "${g.name(name)}[${g.index(ix)}]", bind: 9, ty, place: true } }
+        .Un { op, x } => {
+            let b = g.bit(e, x)?
+            if op == .Neg {
+                // Swift finds a minus before bracketed literals ambiguous.
+                if g.t == .Swift && b.bind < 7 { return Bit { s: "0 - ${b.at(9)}", bind: 5, ty } }
+                return Bit { s: "-${b.at(9)}", bind: 7, ty }
+            }
+            match g.t {
+                .Python => Bit { s: "not ${b.at(9)}", bind: 2, ty }
+                .Pseudo => Bit { s: "ليس ${b.at(9)}", bind: 2, ty }
+                _ => Bit { s: "!${b.at(9)}", bind: 7, ty }
+            }
+        }
+        .Bin { op, l, r } => { let a = g.bit(e, l)?; let b = g.bit(e, r)?; g.pair(op, a, b, ty) }
+        .Call { name, args } => {
+            let bits: Vec<Bit> = []
+            for a in args { bits.push(g.bit(e, a)?) }
+            let key = std.text.ascii_lower_str(name)
+            if builtin(key) is .Some(_) { 
+                let s = g.built(key, name, bits)
+                let cast = s.starts_with("(long) ") || s.starts_with("(long long) ") || s.starts_with("(double) ")
+                return Bit { s, bind: if cast { 7 } else if s.starts_with("rand() %") { 6 } else { 9 }, ty }
+            }
+            Bit { s: g.call(name, bits), bind: 9, ty }
+        }
+    }
+}
+
+priv fn Gen.call(mut g: Gen, name: str, bits: Vec<Bit>) -> str {
+    let args: Vec<str> = []
+    for f in 0..g.scope.funcs.len() {
+        if !same(g.scope.funcs[f].name, name) { continue }
+        for i in 0..bits.len() {
+            let want = g.scope.funcs[f].params[i].ty
+            let s = g.fit(bits[i], want)
+            if g.t == .Blood {
+                args.push(if bits[i].ty.array { "mut ${bits[i].s}" } else if want == .Text { bits[i].s.clone() } else { s })
+                continue
+            }
+            args.push(if g.t == .Swift && bits[i].ty.array { "&$s" } else { s })
+        }
+        if g.t == .Blood && f < g.known.len() && g.known[f] != 0 {
+            g.does = g.does | g.known[f]
+            return "${g.func(name)}(${std.text.join(args, ", ")})?"
+        }
+        break
+    }
+    "${g.func(name)}(${std.text.join(args, ", ")})"
+}
+
+priv fn Gen.pair(mut g: Gen, op: BinOp, a: Bit, b: Bit, ty: Ty) -> Bit {
+    let t = g.t
+    match op {
+        .Join => {
+            if t == .Blood { return Bit { s: "\"${piece(a)}${piece(b)}\"", bind: 9, ty, quote: true } }
+            if t == .Pseudo { return Bit { s: "${a.at(4)} & ${b.at(5)}", bind: 4, ty } }
+            Bit { s: "${g.textual(a)} + ${if b.ty.base == .Text { b.at(6) } else { g.textual(b) }}", bind: 5, ty }
+        }
+        .And | .Or => {
+            let word = match t {
+                .Python => if op == .And { "and" } else { "or" }
+                .Pseudo => if op == .And { "و" } else { "أو" }
+                _ => if op == .And { "&&" } else { "||" }
+            }
+            let bind = op.level()
+            // Mixed and/or reads better, and safer, with brackets.
+            Bit { s: "${a.at(if a.bind == bind { bind } else { 3 })} $word ${b.at(3)}", bind, ty }
+        }
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge => {
+            let sign = match op {
+                .Eq => if t == .JavaScript { "===" } else if t == .Pseudo { "=" } else { "==" }
+                .Ne => if t == .JavaScript { "!==" } else if t == .Pseudo { "≠" } else { "!=" }
+                _ => op.symbol()
+            }
+            let bind: u64 = if op == .Eq || op == .Ne { 3 } else { 4 }
+            if t == .Blood && a.ty.base != b.ty.base { return Bit { s: "${floating(a).at(5)} $sign ${floating(b).at(5)}", bind, ty } }
+            if t == .Blood && typed(b).s != b.s { return Bit { s: "${typed(a).at(5)} $sign ${b.at(5)}", bind, ty } }
+            if a.ty.base == .Text && t == .Java {
+                if op == .Eq { return Bit { s: "${a.at(9)}.equals(${b.s})", bind: 9, ty } }
+                if op == .Ne { return Bit { s: "!${a.at(9)}.equals(${b.s})", bind: 7, ty } }
+                return Bit { s: "${a.at(9)}.compareTo(${b.s}) $sign 0", bind, ty }
+            }
+            if a.ty.base == .Text && t == .CSharp && bind == 4 { return Bit { s: "string.CompareOrdinal(${a.s}, ${b.s}) $sign 0", bind, ty } }
+            if t == .Swift && a.ty.base != b.ty.base { return Bit { s: "${g.real(a)} $sign ${g.real(b)}", bind, ty } }
+            Bit { s: "${a.at(5)} $sign ${b.at(5)}", bind, ty }
+        }
+        .Pow => match t {
+            .Python | .JavaScript => Bit { s: "${a.at(9)} ** ${b.at(9)}", bind: 7, ty }
+            .Java => Bit { s: "Math.pow(${a.s}, ${b.s})", bind: 9, ty }
+            .CSharp => Bit { s: "Math.Pow(${a.s}, ${b.s})", bind: 9, ty }
+            .Cpp => { g.maths = true; Bit { s: "pow(${a.s}, ${b.s})", bind: 9, ty } }
+            .Swift => { g.maths = true; Bit { s: "pow(${g.real(a)}, ${g.real(b)})", bind: 9, ty } }
+            .Blood => Bit { s: "std.f64.pow(${floating(a).s}, ${floating(b).s})", bind: 9, ty }
+            .Pseudo => Bit { s: "${a.at(9)} ^ ${b.at(9)}", bind: 7, ty }
+        }
+        .Div => {
+            if t == .Blood { return Bit { s: "${floating(a).at(6)} / ${floating(b).at(7)}", bind: 6, ty } }
+            // Whole numbers must not lose the fraction, as they would in the C family.
+            let left = if a.ty.base == .Integer && (b.ty.base == .Integer || t == .Swift) { g.real(a) } else { a.at(6) }
+            Bit { s: "$left / ${if t == .Swift { g.real(b) } else { b.at(7) }}", bind: 6, ty }
+        }
+        .Mod => {
+            if t == .Python { g.remainder = true }
+            if ty.base == .Real && t == .Blood { return Bit { s: "${floating(a).at(6)} % ${floating(b).at(7)}", bind: 6, ty } }
+            if ty.base == .Real && t == .Cpp { g.maths = true; return Bit { s: "fmod(${a.s}, ${b.s})", bind: 9, ty } }
+            if ty.base == .Real && t == .Swift { return Bit { s: "${g.real(a)}.truncatingRemainder(dividingBy: ${g.real(b)})", bind: 9, ty } }
+            Bit { s: "${a.at(6)} % ${b.at(7)}", bind: 6, ty }
+        }
+        _ => {
+            let bind = op.level()
+            if ty.base == .Real && t == .Blood { return Bit { s: "${floating(a).at(bind)} ${op.symbol()} ${floating(b).at(bind + 1)}", bind, ty } }
+            let mixed = t == .Swift && a.ty.base != b.ty.base
+            let left = if mixed && a.ty.base == .Integer { g.real(a) } else { a.at(bind) }
+            // Two bare literals would otherwise be 32-bit in these languages and overflow.
+            if (t == .Java || t == .CSharp || t == .Cpp) && ty.base == .Integer && digits_only(a.s) && bare(b.s) {
+                left = "$left${if t == .Cpp { "LL" } else { "L" }}"
+            }
+            let right = if mixed && b.ty.base == .Integer { g.real(b) } else { b.at(bind + 1) }
+            Bit { s: "$left ${op.symbol()} $right", bind, ty }
+        }
+    }
+}
+
+priv fn Gen.built(mut g: Gen, key: str, shown: str, bits: Vec<Bit>) -> str {
+    let x = bits[0].s.clone()
+    let text = bits[0].ty.base == .Text
+    let real = if g.t == .Swift { g.real(bits[0]) } else { x.clone() }
+    if g.t == .Pseudo { return "$shown(${std.text.join([b.s.clone() for b in bits], ", ")})" }
+    if g.t == .Blood { return g.blood_built(key, bits) }
+    match key {
+        "sin" | "cos" | "tan" | "arcsin" | "arccos" | "arctan" | "ln" | "log" | "log10" | "sqrt" => {
+            let plain = match key { "arcsin" => "asin", "arccos" => "acos", "arctan" => "atan", "ln" => "log", _ => key.clone() }
+            match g.t {
+                .Python => { g.maths = true; "math.$plain($x)" }
+                .JavaScript | .Java => "Math.$plain($x)"
+                .CSharp => {
+                    let first = std.text.ascii_upper_str(plain[0..1].clone())
+                    let rest = plain[1..].clone()
+                    "Math.$first$rest($x)"
+                }
+                _ => { g.maths = true; "$plain($real)" }
+            }
+        }
+        "abs" => match g.t { .Python | .Swift => "abs($x)", .Cpp => { g.maths = true; "abs($x)" }, .CSharp => "Math.Abs($x)", _ => "Math.abs($x)" }
+        "int" => g.fit(Bit { s: x, bind: bits[0].bind, ty: Ty { base: .Real } }, .Integer)
+        "sgn" => match g.t {
+            .JavaScript => "Math.sign($x)"
+            .Java => "(long) Math.signum((double) ${bits[0].at(9)})"
+            .CSharp => "Math.Sign($x)"
+            _ => if g.t == .Python { "(($x > 0) - ($x < 0))" } else { "($x > 0 ? 1 : ($x < 0 ? -1 : 0))" }
+        }
+        "len" => { g.bytes = true; match g.t { .Python => "len($x)", .Java => "${bits[0].at(9)}.length()", .CSharp => "${bits[0].at(9)}.Length", .Cpp => "(long long) $x.size()", .Swift => "$x.count", _ => "${bits[0].at(9)}.length" } }
+        "size" => match g.t { .Python => "len($x)", .Cpp => "(long long) $x.size()", .Swift => "$x.count", .CSharp => "$x.Length", _ => "$x.length" }
+        "char" => {
+            g.bytes = true
+            let at = g.index(bits[1])
+            match g.t {
+                .Python => "${bits[0].at(9)}[$at]"
+                .JavaScript => "${bits[0].at(9)}.charAt($at)"
+                .Java => "String.valueOf(${bits[0].at(9)}.charAt($at))"
+                .CSharp => "${bits[0].at(9)}[(int) (${bits[1].s})].ToString()"
+                .Cpp => "string(1, $x[$at])"
+                _ => "String(Array(${bits[0].at(9)})[$at])"
+            }
+        }
+        "tochar" => match g.t { .Python => "chr($x)", .JavaScript => "String.fromCodePoint($x)", .Java => "String.valueOf((char) ${bits[0].at(9)})", .CSharp => "((char) ${bits[0].at(9)}).ToString()", .Cpp => "string(1, (char) ${bits[0].at(9)})", _ => "String(UnicodeScalar(UInt32($x))!)" }
+        "tocode" => match g.t { .Python => "ord(${bits[0].at(9)}[0])", .JavaScript => "${bits[0].at(9)}.codePointAt(0)", .Java => "(long) ${bits[0].at(9)}.charAt(0)", .CSharp => "(long) ${bits[0].at(9)}[0]", .Cpp => { g.bytes = true; "(long long) $x[0]" }, _ => "Int(${bits[0].at(9)}.unicodeScalars.first!.value)" }
+        "tostring" => g.textual(bits[0])
+        "tofixed" => {
+            let n = g.index(bits[1])
+            if digits_only(bits[1].s) {
+                match g.t {
+                    .Python => return "format($x, \".${n}f\")"
+                    .Java => return "String.format(java.util.Locale.US, \"%.${bits[1].s}f\", (double) ${bits[0].at(9)})"
+                    .Swift => { g.maths = true; return "String(format: \"%.${n}f\", $real)" }
+                    .CSharp => return "((double) ${bits[0].at(9)}).ToString(\"F${n}\")"
+                    _ => {}
+                }
+            }
+            match g.t {
+                .Python => "format($x, \".\" + str($n) + \"f\")"
+                .JavaScript => "${bits[0].at(9)}.toFixed($n)"
+                .Java => "String.format(java.util.Locale.US, \"%.\" + (${bits[1].s}) + \"f\", (double) ${bits[0].at(9)})"
+                .CSharp => "((double) ${bits[0].at(9)}).ToString(\"F\" + (${bits[1].s}))"
+                .Cpp => { g.show = true; "fixed_text($x, $n)" }
+                _ => { g.maths = true; "String(format: \"%.\\(${bits[1].s})f\", $real)" }
+            }
+        }
+        "tointeger" => if !text { g.fit(bits[0], .Integer) } else { match g.t {
+            .Python => "int($x)", .JavaScript => "parseInt($x, 10)", .Java => "Long.parseLong($x)", .CSharp => "long.Parse($x)", .Cpp => "stoll($x)", _ => "Int($x)!"
+        } }
+        "toreal" => if !text { if g.t == .Python { "float($x)" } else { g.real(bits[0]) } } else { match g.t {
+            .Python => "float($x)", .JavaScript => "parseFloat($x)", .Java => "Double.parseDouble($x)", .CSharp => "double.Parse($x)", .Cpp => "stod($x)", _ => "Double($x)!"
+        } }
+        _ => {
+            g.random = true
+            match g.t {
+                .Python => "random.randrange($x)", .JavaScript => "Math.floor(Math.random() * ${bits[0].at(6)})"
+                .Java => "(long) (Math.random() * ${bits[0].at(6)})", .CSharp => "rng.Next((int) ${bits[0].at(9)})"
+                .Cpp => "rand() % ${bits[0].at(9)}", _ => "Int.random(in: 0..<${bits[0].at(9)})"
+            }
+        }
+    }
+}
+
+priv fn Gen.blood_built(mut g: Gen, key: str, bits: Vec<Bit>) -> str {
+    let x = bits[0].s.clone()
+    let number = typed(bits[0]).at(9)
+    match key {
+        "arcsin" => "std.f64.asin(${floating(bits[0]).s})"
+        "arccos" => "std.f64.acos(${floating(bits[0]).s})"
+        "arctan" => "std.f64.atan(${floating(bits[0]).s})"
+        "ln" | "log" => "std.f64.ln(${floating(bits[0]).s})"
+        "sin" | "cos" | "tan" | "log10" | "sqrt" => "std.f64.$key(${floating(bits[0]).s})"
+        "abs" => "$number.abs()"
+        "int" => "$number.to_i64()"
+        "sgn" => "sign(${floating(bits[0]).s})"
+        "len" => "std.text.char_count($x).to_i64()"
+        "size" => "$x.len().to_i64()"
+        "char" => "char_at($x, ${g.fit(bits[1], .Integer)})"
+        "tochar" => "char_of(${g.fit(bits[0], .Integer)})"
+        "tocode" => "code_of($x)"
+        "tostring" => g.textual(bits[0])
+        "tofixed" => "std.text.fmt_f64_fixed(${floating(bits[0]).s}, ${g.index(bits[1])})"
+        "tointeger" => if bits[0].ty.base == .Text { g.does = g.does | PARSES_WHOLE; "std.num.parse_i64($x)?" } else { "$number.to_i64()" }
+        "toreal" => if bits[0].ty.base == .Text { g.does = g.does | PARSES_REAL; "std.num.parse_f64($x)?" } else { floating(bits[0]).at(9) }
+        _ => { g.does = g.does | DRAWS; "random(${g.fit(bits[0], .Integer)})?" }
+    }
+}
+
+priv fn Gen.value(mut g: Gen, text: str) -> Bit fails { Problem } {
+    let e = parse(text)?
+    g.bit(e, e.root)?
+}
+
+priv fn Gen.end(g: Gen) -> str { match g.t { .Java | .CSharp | .Cpp | .JavaScript => ";", _ => "" } }
+
+/// `if (x) {` and friends, or `if x:`.
+priv fn Gen.open(mut g: Gen, head: str, cond: str) {
+    g.line(match g.t {
+        .Python => "$head $cond:"
+        .Swift | .Blood => "$head $cond {"
+        _ => "$head ($cond) {"
+    })
+    g.pad += 1
+}
+
+priv fn Gen.close(mut g: Gen, tail: str = "") {
+    g.pad -= 1
+    if g.t != .Python { g.line("}$tail") }
+}
+
+priv fn Gen.block(mut g: Gen, list: Vec<Stmt>, top: bool) fails { Problem } {
+    let before = g.out.len()
+    for s in list { g.stmt(s, top)? }
+    if g.t == .Python && !g.out[before..].lines().any({ x => !x.trim().is_empty() && !x.trim().starts_with("#") }) { g.line("pass") }
+}
+
+/// The type with its array form.
+priv fn Gen.full_type(g: Gen, ty: Type, array: bool) -> str {
+    let base = g.type_name(ty)
+    if !array { return base }
+    match g.t { .Cpp => "vector<$base>", .Swift => "[$base]", .Blood => "Vec<$base>", _ => "$base[]" }
+}
+
+priv fn Gen.new_array(mut g: Gen, ty: Type, size: str) -> str fails { Problem } {
+    let n = g.value(size)?
+    let zero = g.zero(ty)
+    match g.t {
+        .Python => "[$zero] * ${if n.ty.base == .Real { "int(${n.s})" } else { n.at(9) }}"
+        .JavaScript => "new Array(${n.s}).fill($zero)"
+        .Java => "new ${g.type_name(ty)}[(int) ${n.at(7)}]"
+        .CSharp => "new ${g.type_name(ty)}[${n.s}]"
+        .Cpp => "vector<${g.type_name(ty)}>(${n.s})"
+        .Blood => "Vec.filled(${g.index(n)}, $zero)"
+        _ => "${g.full_type(ty, true)}(repeating: $zero, count: ${g.index(n)})"
+    }
+}
+
+priv fn Gen.declare(mut g: Gen, name: str, ty: Type, array: bool, value: str) {
+    let n = g.name(name)
+    g.line(match g.t {
+        .Python => "$n = $value"
+        .JavaScript => "let $n = $value;"
+        .Swift => "var $n: ${g.full_type(ty, array)} = $value"
+        .Blood => "let $n: ${g.full_type(ty, array)} = $value"
+        _ => "${g.full_type(ty, array)} $n = $value;"
+    })
+}
+
+priv fn Gen.read(mut g: Gen, ty: Type) -> str {
+    g.input = true
+    if g.t == .Blood { g.does = g.does | READS | (match ty { .Integer => PARSES_WHOLE, .Real => PARSES_REAL, _ => 0 }) }
+    match g.t {
+        .Python => match ty { .Integer => "int(input())", .Real => "float(input())", .Text => "input()", .Bool => "input().strip().lower() == \"true\"" }
+        .JavaScript => match ty { .Integer => "parseInt(input(), 10)", .Real => "parseFloat(input())", .Text => "input()", .Bool => "input().trim() === \"true\"" }
+        .Java => match ty { .Integer => "Long.parseLong(input.nextLine().trim())", .Real => "Double.parseDouble(input.nextLine().trim())", .Text => "input.nextLine()", .Bool => "input.nextLine().trim().equals(\"true\")" }
+        .CSharp => match ty { .Integer => "long.Parse(Console.ReadLine())", .Real => "double.Parse(Console.ReadLine())", .Text => "Console.ReadLine()", .Bool => "Console.ReadLine().Trim() == \"true\"" }
+        .Cpp => match ty { .Integer => "stoll(input())", .Real => "stod(input())", .Text => "input()", .Bool => "input() == \"true\"" }
+        .Blood => match ty { .Integer => "std.num.parse_i64(input()?.trim())?", .Real => "std.num.parse_f64(input()?.trim())?", .Text => "input()?", .Bool => "input()?.trim() == \"true\"" }
+        _ => match ty { .Integer => "Int(readLine() ?? \"\") ?? 0", .Real => "Double(readLine() ?? \"\") ?? 0", .Text => "readLine() ?? \"\"", .Bool => "readLine() == \"true\"" }
+    }
+}
+
+priv fn mentions(text: str, name: str) -> bool {
+    let e = parse(text) catch { _ => return true }
+    for n in e.nodes {
+        match n {
+            .Name(x) => if same(x, name) { return true }
+            .Item { name: x, .. } => if same(x, name) { return true }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether running `list` could change `name`.
+priv fn changes(list: Vec<Stmt>, name: str) -> bool {
+    for s in list {
+        if (s.kind == .Assign || s.kind == .Input || s.kind == .For) && mentions(s.a, name) { return true }
+        if changes(s.body, name) || changes(s.other, name) { return true }
+    }
+    false
+}
+
+/// Whether `name` is used anywhere outside loops that count with it.
+priv fn used_outside(list: Vec<Stmt>, name: str) -> bool {
+    for s in list {
+        if s.kind == .Declare || s.kind == .Comment || s.kind == .Break { if s.flag && s.kind == .Declare && mentions(s.b, name) { return true }; continue }
+        if s.kind == .For && same(s.a.trim(), name) {
+            if mentions(s.b, name) || mentions(s.c, name) || (!s.d.trim().is_empty() && mentions(s.d, name)) { return true }
+            continue
+        }
+        for t in [s.a.clone(), s.b.clone(), s.c.clone(), s.d.clone()] { if !t.trim().is_empty() && mentions(t, name) { return true } }
+        if used_outside(s.body, name) || used_outside(s.other, name) { return true }
+    }
+    false
+}
+
+/// Python's `range` fixes its limits first, so it fits only when nothing in the loop moves them.
+priv fn Gen.range_safe(g: Gen, s: Stmt) -> bool {
+    let e = parse(s.c) catch { _ => return false }
+    for n in e.nodes {
+        match n {
+            .Name(x) => if changes(s.body, x) { return false }
+            .Item { .. } | .Call { .. } | .Real(_) => return false
+            _ => {}
+        }
+    }
+    let step = if s.d.trim().is_empty() { "1" } else { s.d.trim() }
+    let whole = std.num.parse_u64(plain_digits(step)) catch { _ => 0 }
+    if whole == 0 || changes(s.body, s.a.trim()) || used_outside(g.scope.funcs[g.unit].body, s.a.trim()) { return false }
+    if s.a.trim() == g.scope.funcs[g.unit].ret_var { return false }
+    let slot = g.scope.slot(s.a.trim()) ?? 0
+    g.scope.slots[slot].ty.base == .Integer
+}
+
+priv fn Gen.stmt(mut g: Gen, s: Stmt, top: bool) fails { Problem } {
+    let outer = g.now
+    g.now = s.id
+    g.write(s, top)?
+    g.now = outer
+}
+
+priv fn Gen.write(mut g: Gen, s: Stmt, top: bool) fails { Problem } {
+    let end = g.end()
+    match s.kind {
+        .Comment => {
+            let mark = if g.t == .Python { "#" } else { "//" }
+            for l in s.a.lines() { g.line("$mark ${l.trim()}") }
+        }
+        .Break => {}
+        .Declare => for name in names_of(s.a) {
+            if s.flag {
+                let make = g.new_array(s.ty, s.b)?
+                if top { g.declare(name, s.ty, true, make) } else { g.line("${g.name(name)} = $make$end") }
+            } else if top && g.t != .Python { g.declare(name, s.ty, false, g.zero(s.ty)) }
+        }
+        .Assign => {
+            let to = g.value(s.a)?
+            let v = g.value(s.b)?
+            g.line("${to.s} = ${g.fit(v, to.ty.base)}$end")
+        }
+        .Input => { let to = g.value(s.a)?; g.line("${to.s} = ${g.read(to.ty.base)}$end") }
+        .Output => {
+            let v = g.value(s.a)?
+            if g.t == .Blood { g.does = g.does | PRINTS; g.line("std.sys.Stdio.write_out(\"${piece(v)}${if s.flag { "\\n" } else { "" }}\")?"); return }
+            let text = if v.ty.base == .Bool && (g.t == .Python || g.t == .CSharp || g.t == .Cpp) { g.textual(v) } else if g.t == .Cpp && v.ty.base == .Real { g.textual(v) } else { v.s.clone() }
+            g.line(match g.t {
+                .Python => if s.flag { "print($text)" } else { "print($text, end=\"\")" }
+                .JavaScript => if s.flag { "console.log($text);" } else { "process.stdout.write(${g.textual(v)});" }
+                .Java => if s.flag { "System.out.println($text);" } else { "System.out.print($text);" }
+                .CSharp => if s.flag { "Console.WriteLine($text);" } else { "Console.Write($text);" }
+                .Cpp => if s.flag { "cout << ${if v.bind < 9 { "($text)" } else { text }} << endl;" } else { "cout << ${if v.bind < 9 { "($text)" } else { text }};" }
+                _ => if s.flag { "print($text)" } else { "print($text, terminator: \"\")" }
+            })
+        }
+        .Call => { let v = g.value_or_call(s.a)?; g.line("$v$end") }
+        .If => {
+            let c = g.value(s.a)?
+            g.open("if", c.s)
+            g.block(s.body, false)?
+            if !s.other.is_empty() {
+                g.pad -= 1
+                g.line(if g.t == .Python { "else:" } else { "} else {" })
+                g.pad += 1
+                g.block(s.other, false)?
+            }
+            g.close()
+        }
+        .While => { let c = g.value(s.a)?; g.open("while", c.s); g.block(s.body, false)?; g.close() }
+        .Do => {
+            let c = g.value(s.a)?
+            if g.t == .Python {
+                g.line("while True:")
+                g.pad += 1
+                g.block(s.body, false)?
+                g.line("if not (${c.s}):")
+                g.pad += 1
+                g.line("break")
+                g.pad -= 2
+            } else if g.t == .Blood {
+                g.line("while true {")
+                g.pad += 1
+                g.block(s.body, false)?
+                g.line("if !(${c.s}) { break }")
+                g.close()
+            } else {
+                g.line(if g.t == .Swift { "repeat {" } else { "do {" })
+                g.pad += 1
+                g.block(s.body, false)?
+                g.close(if g.t == .Swift { " while ${c.s}" } else { " while (${c.s});" })
+            }
+        }
+        .For => {
+            let slot = g.value(s.a)?
+            let i = slot.s.clone()
+            let want = slot.ty.base
+            let from = g.value(s.b)?
+            let to = g.value(s.c)?
+            let step = g.value(if s.d.trim().is_empty() { "1" } else { s.d })?
+            let sign = if s.flag { "-" } else { "+" }
+            let cond = if (g.t == .Swift || g.t == .Blood) && want != to.ty.base { "${g.real(slot)} ${if s.flag { ">=" } else { "<=" }} ${g.real(to)}" } else { "$i ${if s.flag { ">=" } else { "<=" }} ${to.at(5)}" }
+            let next = if want == .Integer && step.ty.base == .Integer { "$i $sign= ${step.s}" } else if want == .Integer { "$i = ${g.fit(Bit { s: if g.t == .Swift || g.t == .Blood { "${g.real(slot)} $sign ${step.at(6)}" } else { "$i $sign ${step.at(6)}" }, bind: 5, ty: Ty { base: .Real } }, want)}" } else { "$i $sign= ${g.fit(step, want)}" }
+            match g.t {
+                .Python => if g.range_safe(s) && from.ty.base == .Integer {
+                    let whole = if digits_only(to.s) { std.num.parse_i64(to.s) catch { _ => 0 } } else { 0 }
+                    let limit = if whole > 0 { "${if s.flag { whole - 1 } else { whole + 1 }}" } else if s.flag { "${to.at(5)} - 1" } else { "${to.at(5)} + 1" }
+                    let hop = if step.s == "1" && !s.flag { "" } else if s.flag { ", -${step.s}" } else { ", ${step.s}" }
+                    g.line("for $i in range(${from.s}, $limit$hop):")
+                    g.pad += 1
+                    g.block(s.body, false)?
+                    g.pad -= 1
+                } else {
+                    g.line("$i = ${g.fit(from, want)}")
+                    g.open("while", cond)
+                    g.block(s.body, false)?
+                    g.line(next)
+                    g.pad -= 1
+                }
+                .Swift | .Blood => {
+                    g.line("$i = ${g.fit(from, want)}")
+                    g.open("while", cond)
+                    g.block(s.body, false)?
+                    g.line(next)
+                    g.close()
+                }
+                _ => {
+                    g.line("for ($i = ${g.fit(from, want)}; $cond; $next) {")
+                    g.pad += 1
+                    g.block(s.body, false)?
+                    g.close()
+                }
+            }
+        }
+    }
+}
+
+/// A Call shape may name a function that returns nothing, which has no type as a value.
+priv fn Gen.value_or_call(mut g: Gen, text: str) -> str fails { Problem } {
+    let e = parse(text)?
+    let .Call { name, args } = e.nodes[e.root].clone() else { return "" }
+    let bits: Vec<Bit> = []
+    for a in args { bits.push(g.bit(e, a)?) }
+    let key = std.text.ascii_lower_str(name)
+    if builtin(key) is .Some(_) { return "${if g.t == .Swift { "_ = " } else if g.t == .Blood { "let _ = " } else { "" }}${g.built(key, name, bits)}" }
+    let used = (g.t == .Swift || g.t == .Blood) && (g.scope.funcs.any { f => same(f.name, name) && f.ret is .Some(_) })
+    "${if used { if g.t == .Blood { "let _ = " } else { "_ = " } } else { "" }}${g.call(name, bits)}"
+}
+
+/// Variables declared inside a branch or loop, which most languages would hide outside it.
+priv fn nested(list: Vec<Stmt>, inside: bool, mut out: Vec<Stmt>) {
+    for s in list {
+        if inside && s.kind == .Declare { out.push(s.clone()) }
+        nested(s.body, true, mut out)
+        nested(s.other, true, mut out)
+    }
+}
+
+/// `needs { … } fails { … }` for what a Blood function does.
+priv fn effects(does: u64) -> str {
+    let needs: Vec<str> = []
+    let fails: Vec<str> = []
+    if does & (PRINTS | READS) != 0 { needs.push("std.sys.Stdio"); fails.push("std.sys.IoError") }
+    if does & DRAWS != 0 { needs.push("std.sys.Random"); fails.push("std.os.Errno") }
+    if does & (READS | PARSES_WHOLE | PARSES_REAL) != 0 { fails.push("std.Malformed") }
+    if does & PARSES_WHOLE != 0 { fails.push("std.Overflow") }
+    "${if needs.is_empty() { "" } else { " needs { ${std.text.join(needs, ", ")} }" }}${if fails.is_empty() { "" } else { " fails { ${std.text.join(fails, ", ")} }" }}"
+}
+
+/// Small functions Blood's own library has no single call for.
+priv fn Gen.blood_helpers(mut g: Gen) {
+    let all: Vec<(str, str)> = [
+        (" input()?", "fn input() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {\n    let line = std.bytes.Bytes.new()\n    while std.sys.Stdio.read_in_max(mut line, 1)? > 0 {\n        if line.byte(line.len() - 1) == '\\n' { break }\n    }\n    line.to_str()?.replace(\"\\n\", \"\").replace(\"\\r\", \"\")\n}"),
+        ("char_at(", "fn char_at(text: str, at: i64) -> str {\n    let i: i64 = 0\n    for c in text.chars() {\n        if i == at {\n            let one = \"\"\n            one.push_char(c)\n            return one\n        }\n        i += 1\n    }\n    \"\"\n}"),
+        ("char_of(", "fn char_of(code: i64) -> str {\n    let one = \"\"\n    one.push_scalar(code.to_u32())\n    one\n}"),
+        ("code_of(", "fn code_of(text: str) -> i64 {\n    let code: u32 = std.text.decode_char(text, 0).c\n    code.to_i64()\n}"),
+        ("sign(", "fn sign(x: f64) -> i64 {\n    if x > 0.0 { 1 } else if x < 0.0 { -1 } else { 0 }\n}"),
+        ("random(", "fn random(limit: i64) -> i64 needs { std.sys.Random } fails { std.os.Errno } {\n    std.rand.below(std.rand.Bound(limit.to_u64()))?.to_i64()\n}"),
+    ]
+    g.now = 0
+    let body = g.out.clone()
+    for (mark, text) in all {
+        let wanted = if mark == " input()?" { g.input } else { body.contains(mark) }
+        if !wanted { continue }
+        for l in text.lines() { g.line(l) }
+        g.line("")
+    }
+}
+
+priv fn Gen.head(g: Gen, f: Func, main: bool) -> str {
+    let name = g.func(f.name)
+    let params: Vec<str> = []
+    for p in f.params {
+        let n = g.name(p.name)
+        let ty = g.full_type(p.ty, p.array)
+        params.push(match g.t {
+            .Python | .JavaScript => n
+            .Swift => if p.array { "_ $n: inout $ty" } else { "_ $n: $ty" }
+            .Blood => if p.array { "mut $n: $ty" } else { "$n: $ty" }
+            .Cpp => if p.array { "$ty& $n" } else { "$ty $n" }
+            _ => "$ty $n"
+        })
+    }
+    let list = std.text.join(params, ", ")
+    let ret = if f.ret is .Some(t) { g.type_name(t) } else { "void" }
+    match g.t {
+        .Python => "def $name($list):"
+        .JavaScript => "function $name($list) {"
+        .Java => if main { "public static void main(String[] args) {" } else { "static $ret $name($list) {" }
+        .CSharp => "static $ret $name($list) {"
+        .Cpp => if main { "int main() {" } else { "$ret $name($list) {" }
+        .Blood => {
+            let does = if main { g.does } else { g.known[g.unit] }
+            "${if main { "pub " } else { "" }}fn $name($list)${if f.ret is .Some(t) { " -> ${g.type_name(t)}" } else { "" }}${effects(does)} {"
+        }
+        _ => "func $name($list)${if f.ret is .Some(t) { " -> ${g.type_name(t)}" } else { "" }} {"
+    }
+}
+
+priv fn Gen.function(mut g: Gen, p: Program, code: Code, f: u64) fails { Problem } {
+    g.unit = f
+    g.now = 0
+    g.scope = Scope { slots: code.units[f].slots.clone(), funcs: p.funcs.clone() }
+    let body = p.funcs[f].body.clone()
+    g.line(g.head(p.funcs[f], f == 0))
+    g.pad += 1
+    if g.t == .Swift || g.t == .Blood {
+        for q in p.funcs[f].params {
+            if q.array || !changes(body, q.name) { continue }
+            let n = g.name(q.name)
+            g.line(if g.t == .Swift { "var $n = $n" } else if q.ty == .Text { "let $n = $n.clone()" } else { "let $n = $n" })
+        }
+    }
+    let inner: Vec<Stmt> = []
+    nested(body, false, mut inner)
+    if g.t != .Python {
+        for s in inner {
+            g.now = s.id
+            for name in names_of(s.a) {
+                let empty = if !s.flag { g.zero(s.ty) } else { match g.t { .Cpp => "{}", .Swift | .Blood => "[]", _ => "null" } }
+                g.declare(name, s.ty, s.flag, empty)
+            }
+        }
+        g.now = 0
+    }
+    g.block(body, true)?
+    if p.funcs[f].ret is .Some(want) {
+        let v = g.value(p.funcs[f].ret_var)?
+        // A local text is handed over; a borrowed one has to be copied.
+        let owned = g.t == .Blood && v.ty.base == .Text && !(p.funcs[f].params.any { q => same(q.name, p.funcs[f].ret_var) && !changes(body, q.name) })
+        let last = if owned && want == .Text { v.s.clone() } else { g.fit(v, want) }
+        g.line(if g.t == .Blood { last } else { "return $last${g.end()}" })
+    } else if g.t == .Cpp && f == 0 { g.line("return 0;") }
+    g.close()
+    g.line("")
+}
+
+pub fn generate(p: Program, code: Code, t: Target, lang: Speech) -> str { listing(p, code, t, lang).text }
+
+/// Lines of `head` come first and belong to no shape.
+priv fn joined(head: str, g: Gen, tail: str) -> Listing {
+    let marks: Vec<u64> = []
+    for c in head.chars() { let u: u32 = c; if u == '\n' { marks.push(0) } }
+    for m in g.marks { marks.push(m) }
+    Listing { text: "$head$tail", marks }
+}
+
+pub fn listing(p: Program, code: Code, t: Target, lang: Speech) -> Listing {
+    if !code.issues.is_empty() {
+        return Listing { text: if lang == .Arabic { "أصلح الأشكال المعلّمة بالأحمر ليظهر الكود." } else { "Fix the shapes marked in red to see the code." } }
+    }
+    if t == .Pseudo { return pseudo(p, lang) }
+    if t == .Blood { return blood_listing(p, code, lang) }
+    let g = Gen { t }
+    let wrap = t == .Java || t == .CSharp
+    if wrap { g.pad = 1 }
+    let order: Vec<u64> = []
+    // Python and C++ need functions before Main; the others don't mind.
+    for f in 1..p.funcs.len() { order.push(f) }
+    order.push(0)
+    for f in order { g.function(p, code, f) catch { why => return Listing { text: why.show(lang) } } }
+    let head = ""
+    let ar = lang == .Arabic
+    match t {
+        .Python => {
+            if g.maths { head.push("import math\n") }
+            if g.random { head.push("import random\n") }
+            if g.remainder { head.push(if ar { "# ملاحظة: باقي قسمة الأعداد السالبة في Python يختلف عن باقي اللغات.\n" } else { "# Note: % with negative numbers gives a different result in Python.\n" }) }
+            if !head.is_empty() { head.push("\n") }
+            joined(head, g, "${g.out}main()\n")
+        }
+        .JavaScript => {
+            if g.input {
+                head.push("// ${if ar { "يعمل في Node.js" } else { "Runs in Node.js" }}\nfunction input() {\n    const fs = require(\"fs\"), one = Buffer.alloc(1), all = [];\n    while (fs.readSync(0, one, 0, 1) === 1 && one[0] !== 10) all.push(one[0]);\n    return Buffer.from(all).toString(\"utf8\").replace(\"\\r\", \"\");\n}\n\n")
+            }
+            joined(head, g, "${g.out}main();\n")
+        }
+        .Java => {
+            if g.input { head.push("import java.util.Scanner;\n\n") }
+            head.push("public class Main {\n")
+            if g.input { head.push("    static Scanner input = new Scanner(System.in);\n\n") }
+            joined(head, g, "${g.out.trim_end()}\n}\n")
+        }
+        .CSharp => {
+            head.push("using System;\n\nclass Program {\n")
+            if g.random { head.push("    static Random rng = new Random();\n\n") }
+            joined(head, g, "${g.out.trim_end()}\n}\n")
+        }
+        .Cpp => {
+            head.push("#include <iostream>\n#include <string>\n#include <vector>\n")
+            if g.maths { head.push("#include <cmath>\n") }
+            if g.show { head.push("#include <iomanip>\n#include <sstream>\n") }
+            if g.random { head.push("#include <cstdlib>\n") }
+            head.push("using namespace std;\n\n")
+            if g.bytes { head.push(if ar { "// ملاحظة: C++ تعدّ البايتات، فالحرف العربي يُحسب أكثر من واحد.\n\n" } else { "// Note: C++ counts bytes, so non-English letters count more than once.\n\n" }) }
+            if g.input { head.push("string input() {\n    string line;\n    getline(cin, line);\n    return line;\n}\n\n") }
+            if g.show {
+                head.push("template <typename T> string show(T value) {\n    ostringstream s;\n    s << boolalpha << setprecision(15) << value;\n    return s.str();\n}\n\n")
+                if g.out.contains("fixed_text(") { head.push("string fixed_text(double value, int places) {\n    ostringstream s;\n    s << fixed << setprecision(places) << value;\n    return s.str();\n}\n\n") }
+            }
+            let protos = ""
+            for f in 1..p.funcs.len() {
+                g.unit = f
+                g.scope = Scope { slots: code.units[f].slots.clone(), funcs: p.funcs.clone() }
+                protos.push(g.head(p.funcs[f], false).replace(" {", ";"))
+                protos.push("\n")
+            }
+            if !protos.is_empty() { protos.push("\n") }
+            joined("$head$protos", g, "${g.out.trim_end()}\n")
+        }
+        _ => {
+            if g.maths { head.push("import Foundation\n\n") }
+            joined(head, g, "${g.out}main()\n")
+        }
+    }
+}
+
+/// Each function has to name its effects, and a caller has those of what it calls, so write until they settle.
+priv fn blood_listing(p: Program, code: Code, lang: Speech) -> Listing {
+    let known: Vec<u64> = Vec.filled(p.funcs.len(), 0)
+    while true {
+        let g = Gen { t: .Blood, known: known.clone() }
+        let next: Vec<u64> = Vec.filled(p.funcs.len(), 0)
+        for i in 1..=p.funcs.len() {
+            let f = i % p.funcs.len()
+            g.does = known[f]
+            g.function(p, code, f) catch { why => return Listing { text: why.show(lang) } }
+            next[f] = g.does
+        }
+        if next == known {
+            g.blood_helpers()
+            let head = if lang == .Arabic { "// احفظه باسم main.blood ثم شغّله: blood run main.blood\n\n" } else { "// Save as main.blood, then: blood run main.blood\n\n" }
+            return joined(head, g, "${g.out.trim_end()}\n")
+        }
+        known = next
+    }
+    Listing { text: "" }
+}
+
+priv fn pseudo_list(mut out: str, mut marks: Vec<u64>, list: Vec<Stmt>, pad: str, ar: bool) {
+    for s in list {
+        let a = s.a.trim()
+        let b = s.b.trim()
+        let deeper = "$pad    "
+        if s.kind != .Break { marks.push(s.id) }
+        match s.kind {
+            .Declare => {
+                let ty = s.ty.label(if ar { .Arabic } else { .English })
+                if s.flag { out.push(if ar { "${pad}عرّف مصفوفة $a من نوع $ty بحجم $b\n" } else { "${pad}Declare $ty array $a of size $b\n" }) }
+                else { out.push(if ar { "${pad}عرّف $a من نوع $ty\n" } else { "${pad}Declare $ty $a\n" }) }
+            }
+            .Assign => out.push("$pad$a ← $b\n")
+            .Input => out.push(if ar { "${pad}أدخل $a\n" } else { "${pad}Input $a\n" })
+            .Output => out.push(if ar { "${pad}اطبع $a\n" } else { "${pad}Output $a\n" })
+            .Call => out.push(if ar { "${pad}استدعِ $a\n" } else { "${pad}Call $a\n" })
+            .Comment => out.push("$pad// $a\n")
+            .Break => {}
+            .If => {
+                out.push(if ar { "${pad}إذا $a فإن\n" } else { "${pad}If $a then\n" })
+                pseudo_list(mut out, mut marks, s.body, deeper, ar)
+                if !s.other.is_empty() { out.push(if ar { "${pad}وإلا\n" } else { "${pad}Else\n" }); marks.push(s.id); pseudo_list(mut out, mut marks, s.other, deeper, ar) }
+                marks.push(s.id)
+                out.push(if ar { "${pad}نهاية إذا\n" } else { "${pad}End if\n" })
+            }
+            .While => {
+                out.push(if ar { "${pad}طالما $a كرر\n" } else { "${pad}While $a\n" })
+                pseudo_list(mut out, mut marks, s.body, deeper, ar)
+                marks.push(s.id)
+                out.push(if ar { "${pad}نهاية طالما\n" } else { "${pad}End while\n" })
+            }
+            .Do => {
+                out.push(if ar { "${pad}كرر\n" } else { "${pad}Repeat\n" })
+                pseudo_list(mut out, mut marks, s.body, deeper, ar)
+                marks.push(s.id)
+                out.push(if ar { "${pad}طالما $a\n" } else { "${pad}While $a\n" })
+            }
+            .For => {
+                let c = s.c.trim()
+                let d = if s.d.trim().is_empty() { "1" } else { s.d.trim() }
+                out.push(if ar { "${pad}لكل $a من $b ${if s.flag { "نزولاً " } else { "" }}إلى $c بخطوة $d\n" } else { "${pad}For $a = $b ${if s.flag { "down " } else { "" }}to $c step $d\n" })
+                pseudo_list(mut out, mut marks, s.body, deeper, ar)
+                marks.push(s.id)
+                out.push(if ar { "${pad}نهاية لكل\n" } else { "${pad}End for\n" })
+            }
+        }
+    }
+}
+
+priv fn pseudo(p: Program, lang: Speech) -> Listing {
+    let ar = lang == .Arabic
+    let marks: Vec<u64> = []
+    let out = ""
+    for i in 0..p.funcs.len() {
+        let names = std.text.join([q.name.clone() for q in p.funcs[i].params], ", ")
+        out.push(if i == 0 { if ar { "البداية\n" } else { "Start\n" } } else if ar { "الدالة ${p.funcs[i].name}($names)\n" } else { "Function ${p.funcs[i].name}($names)\n" })
+        marks.push(0)
+        pseudo_list(mut out, mut marks, p.funcs[i].body, "    ", ar)
+        if p.funcs[i].ret is .Some(_) { marks.push(0); out.push(if ar { "    أرجع ${p.funcs[i].ret_var}\n" } else { "    Return ${p.funcs[i].ret_var}\n" }) }
+        out.push(if ar { "النهاية\n\n" } else { "End\n\n" })
+        marks.push(0)
+        marks.push(0)
+    }
+    Listing { text: out, marks }
+}

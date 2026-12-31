@@ -1,0 +1,281 @@
+/// Reads and writes Flowgorithm's own `.fprg` files, so charts move both ways.
+namespace masar
+
+pub enum FileError {
+    /// Not a Flowgorithm file, or a damaged one.
+    Damaged
+    /// A shape this app doesn't have, such as turtle graphics.
+    Shape { name: str }
+}
+
+pub fn FileError.message(e: FileError, lang: Speech) -> str {
+    match lang {
+        .Arabic => match e {
+            .Damaged => "الملف تالف أو ليس ملف مخطط."
+            .Shape { name } => "الملف يستخدم الشكل «$name»، ومسار لا يدعمه بعد. لم يتغير الملف."
+        }
+        .English => match e {
+            .Damaged => "This file is damaged or isn’t a flowchart."
+            .Shape { name } => "This file uses the “$name” shape, which Masar doesn’t support yet. The file wasn’t changed."
+        }
+    }
+}
+
+
+priv fn Type.tag(t: Type) -> str { match t { .Integer => "Integer", .Real => "Real", .Text => "String", .Bool => "Boolean" } }
+
+priv fn type_from(tag: str) -> Option<Type> {
+    match std.text.ascii_lower_str(tag) {
+        "integer" => .Some(.Integer), "real" => .Some(.Real), "string" => .Some(.Text), "boolean" => .Some(.Bool), _ => .None
+    }
+}
+
+/// A tag copied out of the scanner's buffer.
+priv struct Tag { name: str = "", attrs: Vec<(str, str)> = [], opens: bool = false, closes: bool = false }
+
+priv fn Tag.get(t: Tag, name: str) -> str {
+    for pair in t.attrs { if pair.0 == name { return pair.1.clone() } }
+    ""
+}
+
+priv struct Reader { scan: xml.Scanner, program: Program, depth: u64 = 0 }
+
+/// The next tag, skipping text and comments; an empty name at the end of the file.
+priv fn Reader.tag(mut r: Reader) -> Tag fails { FileError } {
+    while true {
+        match r.scan.next() catch { _ => fail FileError.Damaged } {
+            .Eof => return Tag {}
+            .NeedMore => fail FileError.Damaged
+            .Token { token } => {
+                let kind = token.kind
+                if !(kind is .StartTag | .EndTag | .EmptyTag) { continue }
+                let buf = r.scan.buffer()
+                let t = Tag { opens: !(kind is .EndTag), closes: !(kind is .StartTag) }
+                t.name = std.text.from_utf8_slice(token.local(buf)) catch { _ => fail FileError.Damaged }
+                let it = token.attrs(buf)
+                while it.next(buf) is .Some(a) {
+                    let key = std.text.from_utf8_slice(a.local(buf)) catch { _ => fail FileError.Damaged }
+                    t.attrs.push((key, a.value(buf)))
+                }
+                return t
+            }
+        }
+    }
+    Tag {}
+}
+
+/// Reads shapes until the closing tag of the element they sit in.
+priv fn Reader.list(mut r: Reader) -> Vec<Stmt> fails { FileError } {
+    let out: Vec<Stmt> = []
+    r.depth += 1
+    if r.depth > 100 { fail FileError.Damaged }
+    while true {
+        let t = r.tag()?
+        if t.name.is_empty() { fail FileError.Damaged }
+        if !t.opens { break }
+        out.push(r.shape(t)?)
+    }
+    r.depth -= 1
+    out
+}
+
+priv fn plain_name(text: str) -> bool {
+    for c in text.chars() { let u: u32 = c; if !letter(u) && !(u >= '0' && u <= '9') { return false } }
+    !text.is_empty()
+}
+
+priv fn Reader.shape(mut r: Reader, t: Tag) -> Stmt fails { FileError } {
+    let kind: Kind = match t.name {
+        "declare" => Kind.Declare, "assign" => Kind.Assign, "input" => .Input, "output" => .Output, "if" => .If
+        "while" => .While, "for" => .For, "do" => .Do, "call" => .Call, "comment" => .Comment, "breakpoint" => .Break
+        _ => fail FileError.Shape { name: t.name.clone() }
+    }
+    let s = Stmt { id: r.program.next_id, kind }
+    r.program.next_id += 1
+    match kind {
+        .Declare => {
+            s.a = t.get("name")
+            if s.a.is_empty() { s.a = t.get("variables") }
+            let .Some(ty) = type_from(t.get("type")) else { fail FileError.Damaged }
+            s.ty = ty
+            s.flag = std.text.ascii_lower_str(t.get("array")) == "true"
+            s.b = t.get("size")
+        }
+        .Assign => { s.a = t.get("variable"); s.b = t.get("expression") }
+        .Input => s.a = t.get("variable")
+        .Output => { s.a = t.get("expression"); s.flag = std.text.ascii_lower_str(t.get("newline")) != "false" }
+        .For => {
+            s.a = t.get("variable"); s.b = t.get("start"); s.c = t.get("end"); s.d = t.get("step")
+            s.flag = t.get("direction") == "dec"
+            // Older files count down with a negative step.
+            if t.get("direction").is_empty() && s.d.trim().starts_with("-") { s.flag = true; s.d = s.d.trim().replace("-", "") }
+        }
+        .Comment => s.a = t.get("text")
+        .Break => {}
+        _ => s.a = t.get("expression")
+    }
+    // The first version saved a call that passes nothing as the function's name alone.
+    if kind == .Call && plain_name(s.a.trim()) { s.a = "${s.a.trim()}()" }
+    if t.closes { return s }
+    if kind == .If {
+        while true {
+            let arm = r.tag()?
+            if !arm.opens { break }
+            if arm.name != "then" && arm.name != "else" { fail FileError.Damaged }
+            if arm.closes { continue }
+            if arm.name == "then" { s.body = r.list()? } else { s.other = r.list()? }
+        }
+    } else { s.body = r.list()? }
+    s
+}
+
+priv fn Reader.func(mut r: Reader, t: Tag) -> Func fails { FileError } {
+    let f = Func { name: t.get("name"), ret: type_from(t.get("type")), ret_var: t.get("variable") }
+    if t.closes { return f }
+    while true {
+        let part = r.tag()?
+        if !part.opens { break }
+        if part.closes { continue }
+        match part.name {
+            "parameters" => {
+                while true {
+                    let p = r.tag()?
+                    if !p.opens { break }
+                    let .Some(ty) = type_from(p.get("type")) else { fail FileError.Damaged }
+                    f.params.push(Param { name: p.get("name"), ty, array: std.text.ascii_lower_str(p.get("array")) == "true" })
+                }
+            }
+            "body" => f.body = r.list()?
+            _ => fail FileError.Damaged
+        }
+    }
+    f
+}
+
+pub fn load(bytes: [u8]) -> Program fails { FileError } {
+    let r = Reader { scan: xml.Scanner.new(), program: Program {} }
+    // Some editors start the file with a byte order mark.
+    let from: u64 = if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB { 3 } else { 0 }
+    r.scan.try_push(bytes[from..]) catch { _ => fail FileError.Damaged }
+    r.scan.finish()
+    let root = r.tag()?
+    if root.name != "flowgorithm" || root.closes { fail FileError.Damaged }
+    while true {
+        let t = r.tag()?
+        if t.name.is_empty() { fail FileError.Damaged }
+        if !t.opens { break }
+        match t.name {
+            "function" => {
+                let f = r.func(t)?
+                // Main always comes first; the runner starts there.
+                if same(f.name, "Main") { r.program.funcs.insert(0, f) catch { NotFound => fail FileError.Damaged } } else { r.program.funcs.push(f) }
+            }
+            "attribute" => match t.get("name") {
+                "name" => r.program.title = t.get("value")
+                "authors" => r.program.author = t.get("value")
+                "about" => r.program.about = t.get("value")
+                _ => {}
+            }
+            "attributes" => if !t.closes {
+                while true {
+                    let a = r.tag()?
+                    if !a.opens { break }
+                    match a.get("name") {
+                        "name" => r.program.title = a.get("value")
+                        "authors" => r.program.author = a.get("value")
+                        "about" => r.program.about = a.get("value")
+                        _ => {}
+                    }
+                }
+            }
+            _ => fail FileError.Damaged
+        }
+    }
+    if r.program.funcs.is_empty() || !same(r.program.funcs[0].name, "Main") { fail FileError.Damaged }
+    std.mem.take(mut r.program)
+}
+
+priv fn attr(mut out: std.bytes.Bytes, name: str, value: str) {
+    out.push_str(" $name=\"")
+    xml.escape_attr(mut out, value)
+    out.push_str("\"")
+}
+
+priv fn yes(b: bool) -> str { if b { "True" } else { "False" } }
+
+priv fn save_list(mut out: std.bytes.Bytes, list: Vec<Stmt>, pad: str) {
+    for s in list {
+        let tag = match s.kind {
+            .Declare => "declare", .Assign => "assign", .Input => "input", .Output => "output", .If => "if", .While => "while"
+            .For => "for", .Do => "do", .Call => "call", .Comment => "comment", .Break => "breakpoint"
+        }
+        out.push_str("$pad<$tag")
+        match s.kind {
+            .Declare => {
+                attr(mut out, "name", s.a)
+                attr(mut out, "type", s.ty.tag())
+                attr(mut out, "array", yes(s.flag))
+                attr(mut out, "size", s.b)
+            }
+            .Assign => { attr(mut out, "variable", s.a); attr(mut out, "expression", s.b) }
+            .Input => attr(mut out, "variable", s.a)
+            .Output => { attr(mut out, "expression", s.a); attr(mut out, "newline", yes(s.flag)) }
+            .For => {
+                attr(mut out, "variable", s.a)
+                attr(mut out, "start", s.b)
+                attr(mut out, "end", s.c)
+                attr(mut out, "direction", if s.flag { "dec" } else { "inc" })
+                attr(mut out, "step", s.d)
+            }
+            .Comment => attr(mut out, "text", s.a)
+            .Break => {}
+            _ => attr(mut out, "expression", s.a)
+        }
+        match s.kind {
+            .If => {
+                out.push_str(">\n$pad    <then>\n")
+                save_list(mut out, s.body, "$pad        ")
+                out.push_str("$pad    </then>\n$pad    <else>\n")
+                save_list(mut out, s.other, "$pad        ")
+                out.push_str("$pad    </else>\n$pad</$tag>\n")
+            }
+            .While | .For | .Do => {
+                out.push_str(">\n")
+                save_list(mut out, s.body, "$pad    ")
+                out.push_str("$pad</$tag>\n")
+            }
+            _ => out.push_str("/>\n")
+        }
+    }
+}
+
+pub fn save(p: Program) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\"?>\n<flowgorithm fileversion=\"4.2\">\n    <attributes>\n")
+    for pair in [("name", p.title.clone()), ("authors", p.author.clone()), ("about", p.about.clone())] {
+        out.push_str("        <attribute")
+        attr(mut out, "name", pair.0)
+        attr(mut out, "value", pair.1)
+        out.push_str("/>\n")
+    }
+    out.push_str("    </attributes>\n")
+    for f in p.funcs {
+        out.push_str("    <function")
+        attr(mut out, "name", f.name)
+        attr(mut out, "type", if f.ret is .Some(t) { t.tag() } else { "None" })
+        attr(mut out, "variable", f.ret_var)
+        out.push_str(">\n        <parameters>\n")
+        for q in f.params {
+            out.push_str("            <parameter")
+            attr(mut out, "name", q.name)
+            attr(mut out, "type", q.ty.tag())
+            attr(mut out, "array", yes(q.array))
+            out.push_str("/>\n")
+        }
+        out.push_str("        </parameters>\n        <body>\n")
+        save_list(mut out, f.body, "            ")
+        out.push_str("        </body>\n    </function>\n")
+    }
+    out.push_str("</flowgorithm>\n")
+    std.bytes.Bytes.into_vec(move out)
+}

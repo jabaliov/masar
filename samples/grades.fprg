@@ -1,0 +1,14 @@
+<flowgorithm fileversion="4.2"><attributes><attribute name="name" value="المعدل"/></attributes>
+<function name="Main" type="None" variable=""><parameters/><body>
+<comment text="يحسب معدل خمس درجات ويطبع التقدير"/>
+<declare name="i, count" type="Integer" array="False" size=""/>
+<declare name="grades" type="Real" array="True" size="5"/>
+<declare name="sum, avg" type="Real" array="False" size=""/>
+<assign variable="count" expression="5"/><assign variable="sum" expression="0"/>
+<for variable="i" start="0" end="count - 1" direction="inc" step="1">
+<output expression="&quot;أدخل الدرجة رقم &quot; &amp; (i + 1)" newline="True"/>
+<input variable="grades[i]"/><assign variable="sum" expression="sum + grades[i]"/></for>
+<assign variable="avg" expression="sum / count"/>
+<output expression="&quot;المعدل: &quot; &amp; ToFixed(avg, 2)" newline="True"/>
+<if expression="avg &gt;= 60"><then><output expression="&quot;ناجح&quot;" newline="True"/></then><else><output expression="&quot;راسب&quot;" newline="True"/></else></if>
+</body></function></flowgorithm>

@@ -1,0 +1,231 @@
+/// The flowchart itself: statements, functions, and edits addressed by statement id.
+namespace masar
+
+@derive(Copy, Eq, Show)
+pub enum Type { Integer, Real, Text, Bool }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Declare, Assign, Input, Output, If, While, For, Do, Call, Comment, Break }
+
+/// One shape. What `a`..`d` hold depends on `kind`:
+/// Declare names/size, Assign target/value, Input target, Output value, If/While/Do condition,
+/// For variable/start/end/step, Call expression, Comment text.
+pub struct Stmt {
+    id: u64
+    kind: Kind
+    a: str = ""
+    b: str = ""
+    c: str = ""
+    d: str = ""
+    ty: Type = .Integer
+    /// Declare: is an array. Output: ends the line. For: counts down.
+    flag: bool = false
+    body: Vec<Stmt> = []
+    other: Vec<Stmt> = []
+}
+
+pub struct Param {
+    name: str
+    ty: Type
+    array: bool = false
+}
+
+pub struct Func {
+    name: str
+    params: Vec<Param> = []
+    ret: Option<Type> = .None
+    ret_var: str = ""
+    body: Vec<Stmt> = []
+}
+
+@derive(std.Default)
+pub struct Program {
+    title: str = ""
+    author: str = ""
+    about: str = ""
+    funcs: Vec<Func> = []
+    next_id: u64 = 1
+}
+
+/// Which list inside a shape: the main body (loop body, "yes" branch) or the "no" branch.
+@derive(Copy, Eq, Show)
+pub enum Arm { Body, Other }
+
+/// A gap between shapes. `owner` is 0 for the function's own list.
+@derive(Copy, Eq, Show)
+pub struct Gap { owner: u64 = 0, arm: Arm = .Body, at: u64 = 0 }
+
+/// A program with an empty Main.
+pub fn Program.blank() -> Program {
+    let p = Program {}
+    p.funcs.push(Func { name: "Main" })
+    p
+}
+
+/// A fresh shape with useful starting text.
+pub fn Program.make(mut p: Program, kind: Kind) -> Stmt {
+    let id = p.next_id
+    p.next_id += 1
+    let s = Stmt { id, kind }
+    match kind {
+        .For => { s.b = "1"; s.c = "10"; s.d = "1" }
+        .Output => s.flag = true
+        _ => {}
+    }
+    s
+}
+
+pub fn find(list: Vec<Stmt>, id: u64) -> Option<Stmt> {
+    for s in list {
+        if s.id == id { return .Some(s.clone()) }
+        if find(s.body, id) is .Some(hit) { return .Some(hit) }
+        if find(s.other, id) is .Some(hit) { return .Some(hit) }
+    }
+    .None
+}
+
+/// Replaces the shape that has `next.id`, keeping its position.
+pub fn replace(mut list: Vec<Stmt>, next: Stmt) -> bool {
+    for i in 0..list.len() {
+        if list[i].id == next.id {
+            list[i] = next.clone()
+            return true
+        }
+        if replace(mut list[i].body, next) { return true }
+        if replace(mut list[i].other, next) { return true }
+    }
+    false
+}
+
+/// Removes the shape and everything inside it.
+pub fn remove(mut list: Vec<Stmt>, id: u64) -> bool {
+    for i in 0..list.len() {
+        if list[i].id == id {
+            let _ = list.remove(i) catch { NotFound => return false }
+            return true
+        }
+        if remove(mut list[i].body, id) { return true }
+        if remove(mut list[i].other, id) { return true }
+    }
+    false
+}
+
+pub fn insert(mut list: Vec<Stmt>, gap: Gap, s: Stmt) -> bool {
+    if gap.owner == 0 {
+        if gap.at > list.len() { return false }
+        list.insert(gap.at, s.clone()) catch { NotFound => return false }
+        return true
+    }
+    for i in 0..list.len() {
+        let inner = Gap { arm: gap.arm, at: gap.at }
+        if list[i].id == gap.owner {
+            return if gap.arm == .Body { insert(mut list[i].body, inner, s) } else { insert(mut list[i].other, inner, s) }
+        }
+        if insert_below(mut list[i], gap, s) { return true }
+    }
+    false
+}
+
+priv fn insert_below(mut s: Stmt, gap: Gap, add: Stmt) -> bool {
+    if s.body.len() > 0 && insert(mut s.body, gap, add) { return true }
+    s.other.len() > 0 && insert(mut s.other, gap, add)
+}
+
+/// The gap just before `id`.
+pub fn gap_of(list: Vec<Stmt>, id: u64, owner: u64 = 0, arm: Arm = .Body) -> Option<Gap> {
+    for i in 0..list.len() {
+        if list[i].id == id { return .Some(Gap { owner, arm, at: i }) }
+        if gap_of(list[i].body, id, list[i].id, .Body) is .Some(g) { return .Some(g) }
+        if gap_of(list[i].other, id, list[i].id, .Other) is .Some(g) { return .Some(g) }
+    }
+    .None
+}
+
+/// Gives a copied shape and its contents new ids.
+pub fn Program.renumber(mut p: Program, mut s: Stmt) {
+    s.id = p.next_id
+    p.next_id += 1
+    for i in 0..s.body.len() { p.renumber(mut s.body[i]) }
+    for i in 0..s.other.len() { p.renumber(mut s.other[i]) }
+}
+
+/// Moves a shape one place up or down inside its own list.
+pub fn shift(mut list: Vec<Stmt>, id: u64, down: bool) -> bool {
+    for i in 0..list.len() {
+        if list[i].id == id {
+            if down && i + 1 < list.len() { list.swap(i, i + 1); return true }
+            if !down && i > 0 { list.swap(i, i - 1); return true }
+            return false
+        }
+        if shift(mut list[i].body, id, down) { return true }
+        if shift(mut list[i].other, id, down) { return true }
+    }
+    false
+}
+
+pub fn count(list: Vec<Stmt>) -> u64 {
+    let n: u64 = 0
+    for s in list { n += 1 + count(s.body) + count(s.other) }
+    n
+}
+
+/// The gaps on the way from the function's own list down to `id`, outermost first.
+priv fn way_to(list: Vec<Stmt>, id: u64, owner: u64, arm: Arm) -> Vec<Gap> {
+    for i in 0..list.len() {
+        let here = Gap { owner, arm, at: i }
+        if list[i].id == id { return [here] }
+        for deeper in [way_to(list[i].body, id, list[i].id, .Body), way_to(list[i].other, id, list[i].id, .Other)] {
+            if deeper.is_empty() { continue }
+            let out: Vec<Gap> = [here]
+            for g in deeper { out.push(g) }
+            return out
+        }
+    }
+    []
+}
+
+/// The smallest run of neighbouring shapes that covers both `a` and `b`, with everything inside them.
+pub fn span_of(list: Vec<Stmt>, a: u64, b: u64) -> Option<(Gap, u64)> {
+    let x = way_to(list, a, 0, .Body)
+    let y = way_to(list, b, 0, .Body)
+    let hit: Option<(Gap, u64)> = .None
+    for i in 0..std.num.min(x.len(), y.len()) {
+        if x[i].owner != y[i].owner || x[i].arm != y[i].arm { break }
+        let from = std.num.min(x[i].at, y[i].at)
+        let to = std.num.max(x[i].at, y[i].at)
+        hit = .Some((Gap { at: from, ..x[i] }, to - from + 1))
+        if x[i].at != y[i].at { break }
+    }
+    hit
+}
+
+/// Copies of `n` neighbours starting at `from`.
+pub fn slice_at(list: Vec<Stmt>, from: Gap, n: u64) -> Vec<Stmt> {
+    let out: Vec<Stmt> = []
+    if from.owner == 0 {
+        for i in from.at..std.num.min(from.at + n, list.len()) { out.push(list[i].clone()) }
+        return out
+    }
+    let .Some(s) = find(list, from.owner) else { return out }
+    slice_at(if from.arm == .Body { s.body } else { s.other }, Gap { at: from.at }, n)
+}
+
+/// Puts shapes at `gap`, keeping their order.
+pub fn insert_all(mut list: Vec<Stmt>, gap: Gap, add: Vec<Stmt>) -> bool {
+    for i in 0..add.len() { if !insert(mut list, Gap { at: gap.at + i, ..gap }, add[i]) { return false } }
+    true
+}
+
+/// Moves `n` neighbours to another gap. Refuses a gap inside what moves, and leaves the list alone then.
+pub fn move_to(mut list: Vec<Stmt>, from: Gap, n: u64, to: Gap) -> bool {
+    let what = slice_at(list, from, n)
+    if what.is_empty() { return false }
+    if to.owner != 0 && find(what, to.owner) is .Some(_) { return false }
+    let at = to.at
+    if to.owner == from.owner && to.arm == from.arm {
+        if to.at >= from.at && to.at <= from.at + n { return false }
+        if to.at > from.at { at -= n }
+    }
+    for s in what { let _ = remove(mut list, s.id) }
+    insert_all(mut list, Gap { at, ..to }, what)
+}

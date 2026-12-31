@@ -1,0 +1,669 @@
+/// The window's state and what each action does to it. Knows nothing about drawing or files.
+namespace masar
+
+@derive(Copy, Eq, Show)
+pub enum Sel { Function, Shape(u64), Place(Gap) }
+
+@derive(Copy, Eq, Show)
+pub enum Panel { Console, Values, Trace, Source }
+
+/// One editable text in the inspector.
+@derive(Copy, Eq, Show)
+pub enum Part { A, B, C, D, FuncName, RetVar, Param(u64), Title }
+
+@derive(Copy, Eq, Show)
+pub enum Then { New, Open, Example(u64), Exercise(u64), Arrived, Quit }
+
+/// The sheet covering the window, if any.
+@derive(Copy, Eq, Show)
+pub enum Sheet { None, Examples, Exercises, Export }
+
+/// Where a dragged shape is, in chart coordinates.
+@derive(Copy, Eq, Show)
+pub struct Carry { id: u64, x: f32, y: f32, to: Option<Gap> = .None }
+
+/// One row of the trace: what each variable of the running function held after a shape ran.
+pub struct Row { step: u64, unit: u64, id: u64, cells: Vec<str>, hot: Vec<bool> }
+
+/// Work the window loop does, because it needs files or dialogs.
+@derive(Copy, Eq, Show)
+pub enum Want { Nothing, Open, Arrived, Save, SaveAs, SaveThen(Then), Copy, Picture, Pages }
+
+@derive(Copy, Eq, Show)
+pub enum Pace { Slow, Medium, Fast, Instant }
+
+@derive(Eq)
+pub enum Msg {
+    Pick(Sel)
+    Add(Kind)
+    Edit { slot: Part, text: str }
+    SetType(Type)
+    Flag
+    Delete
+    Move(bool)
+    Duplicate
+    Undo
+    Redo
+    ShowFunc(u64)
+    AddFunc
+    DropFunc
+    SetReturn(Option<Type>)
+    AddParam
+    DropParam(u64)
+    ParamType(u64)
+    ParamArray(u64)
+    Run
+    Step
+    Back
+    Pause
+    Stop
+    Tick
+    Typed(str)
+    Answer
+    Speed(Pace)
+    Show(Panel)
+    Language(Target)
+    Copy
+    Zoom(f32)
+    Pan(f32)
+    Dark
+    Speech
+    Open(Sheet)
+    /// Selects everything from the picked shape to this one.
+    Extend(u64)
+    SelectAll
+    CopyShapes
+    CutShapes
+    Paste
+    Carry { id: u64, x: f32, y: f32 }
+    Drop
+    LetGo
+    /// Goes to a shape in any function, as when its line of code is clicked.
+    Reach(u64)
+    Hint
+    Check
+    /// Files opened from Finder are waiting.
+    Arrived
+    Picture
+    Pages
+    Ask(Then)
+    Go(Then)
+    SaveFirst
+    Cancel
+    Save
+    SaveAs
+    Dismiss
+    Escape
+}
+
+pub struct App {
+    lang: Speech = .Arabic
+    dark: bool = false
+    program: Program = Program {}
+    code: Code = Code {}
+    path: str = ""
+    dirty: bool = false
+    func: u64 = 0
+    sel: Sel = .Function
+    past: Vec<Program> = []
+    future: Vec<Program> = []
+    /// The field being typed in, so a whole edit undoes at once.
+    typing: Option<(u64, Part)> = .None
+    vm: Option<Vm> = .None
+    trail: Vec<Vm> = []
+    playing: bool = false
+    pace: Pace = .Fast
+    answer: str = ""
+    /// Why the last answer was refused.
+    refused: Option<Problem> = .None
+    panel: Panel = .Console
+    target: Target = .Python
+    zoom: f32 = 1.0
+    pan: f32 = 0.0
+    sheet: Sheet = .None
+    /// The other end of a selection of several shapes; 0 when only one is selected.
+    tail: u64 = 0
+    clip: Vec<Stmt> = []
+    carry: Option<Carry> = .None
+    rows: Vec<Row> = []
+    lesson: Option<u64> = .None
+    hints: u64 = 0
+    verdicts: Vec<Verdict> = []
+    /// Keys of the exercises solved so far.
+    solved: Vec<str> = []
+    asking: Option<Then> = .None
+    notice: str = ""
+    want: Want = .Nothing
+    runs: u64 = 0
+    quitting: bool = false
+    /// Turns readable when Finder hands over a file; -1 without one.
+    inbox: i32 = -1
+}
+
+const UNDO_LIMIT: u64 = 100
+const TRAIL_LIMIT: u64 = 300
+/// Stepping back copies the run, so skip it for very large arrays.
+const TRAIL_CELLS: u64 = 5000
+const ROW_LIMIT: u64 = 500
+
+pub fn App.new() -> App {
+    let a = App { program: Program.blank() }
+    a.sel = .Place(Gap {})
+    a.compile()
+    a
+}
+
+pub fn App.say(a: App, ar: str, en: str) -> str { if a.lang == .Arabic { ar.clone() } else { en.clone() } }
+
+priv fn App.compile(mut a: App) { a.code = compile(a.program) }
+
+/// Replaces the document, forgetting the old one's history.
+pub fn App.open(mut a: App, move p: Program, path: str) {
+    a.program = p
+    a.path = path.clone()
+    a.dirty = false
+    a.func = 0
+    a.sel = .Function
+    a.past.clear()
+    a.future.clear()
+    a.typing = .None
+    a.halt()
+    a.pan = 0.0
+    a.lesson = lesson_of(a.program)
+    a.hints = 0
+    a.verdicts.clear()
+    a.compile()
+}
+
+priv fn App.halt(mut a: App) {
+    a.vm = .None
+    a.trail.clear()
+    a.rows.clear()
+    a.playing = false
+    a.answer = ""
+    a.refused = .None
+}
+
+/// Call before changing the program.
+priv fn App.mark(mut a: App) {
+    if a.past.len() >= UNDO_LIMIT { let _ = a.past.remove(0) catch { NotFound => return } }
+    a.past.push(a.program.clone())
+    a.future.clear()
+    a.dirty = true
+    a.typing = .None
+    a.verdicts.clear()
+    a.halt()
+}
+
+/// Whether the last check found nothing wrong.
+pub fn App.passed(a: App) -> bool {
+    for x in a.verdicts { if !x.ok { return false } }
+    !a.verdicts.is_empty()
+}
+
+/// The selected neighbours and how many, when a shape is selected.
+pub fn App.group(a: App) -> Option<(Gap, u64)> {
+    let .Shape(id) = a.sel else { return .None }
+    span_of(a.program.funcs[a.func].body, id, if a.tail == 0 { id } else { a.tail })
+}
+
+/// How many shapes are selected side by side.
+pub fn App.many(a: App) -> u64 { if a.group() is .Some(g) { g.1 } else { 0 } }
+
+/// Ids of every selected shape, not counting the ones inside them.
+pub fn App.picked(a: App) -> Vec<u64> {
+    let .Some(g) = a.group() else { return [] }
+    [s.id for s in slice_at(a.program.funcs[a.func].body, g.0, g.1)]
+}
+
+priv fn App.select(mut a: App, list: Vec<Stmt>) {
+    if list.is_empty() { a.sel = .Function; a.tail = 0; return }
+    a.sel = .Shape(list[0].id)
+    a.tail = if list.len() > 1 { list[list.len() - 1].id } else { 0 }
+}
+
+/// Adds copies of `list` at `gap` and selects them.
+priv fn App.put(mut a: App, list: Vec<Stmt>, gap: Gap) {
+    a.mark()
+    let fresh: Vec<Stmt> = []
+    for s in list { let c = s.clone(); a.program.renumber(mut c); fresh.push(c) }
+    let _ = insert_all(mut a.program.funcs[a.func].body, gap, fresh)
+    a.select(fresh)
+    a.compile()
+}
+
+priv fn App.erase(mut a: App) {
+    let .Some(g) = a.group() else { return }
+    let ids = a.picked()
+    a.mark()
+    for id in ids { let _ = remove(mut a.program.funcs[a.func].body, id) }
+    a.sel = .Place(g.0)
+    a.tail = 0
+    a.compile()
+}
+
+/// The gap nearest a point on the chart, when one is close and accepts the dragged shapes.
+priv fn App.target_at(a: App, id: u64, x: f32, y: f32) -> Option<Gap> {
+    let body = a.program.funcs[a.func].body.clone()
+    let mine = if a.picked().contains(id) { a.group() } else { span_of(body, id, id) }
+    let .Some(g) = mine else { return .None }
+    let best: Option<Gap> = .None
+    let near: f32 = 90.0 * 90.0
+    for p in chart_of(a.program.funcs[a.func], a.lang).plus {
+        let d = (p.x - x) * (p.x - x) * 0.4 + (p.y - y) * (p.y - y)
+        if d >= near { continue }
+        let copy = body.clone()
+        if move_to(mut copy, g.0, g.1, p.gap) { near = d; best = .Some(p.gap) }
+    }
+    best
+}
+
+pub fn App.selected(a: App) -> Option<Stmt> {
+    if a.sel is .Shape(id) { return find(a.program.funcs[a.func].body, id) }
+    .None
+}
+
+/// The shape the run is on, when it's in the function `f`.
+pub fn App.current(a: App) -> u64 {
+    if a.vm is .Some(vm) { if vm.unit() == a.func { return vm.at } }
+    0
+}
+
+pub fn App.issue_at(a: App, id: u64) -> Option<Problem> {
+    for i in a.code.issues { if i.func == a.func && i.id == id { return .Some(i.why.clone()) } }
+    if a.vm is .Some(vm) {
+        if vm.status is .Failed(p) && vm.at == id && vm.unit() == a.func { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// Shows the shape about to run, switching function when the run does.
+priv fn App.follow(mut a: App) {
+    let .Some(vm) = a.vm else { return }
+    if !vm.frames.is_empty() && !(vm.status is .Done) { a.func = vm.unit() }
+}
+
+/// Starts a run unless the chart has mistakes, which it selects instead.
+priv fn App.begin(mut a: App) -> bool {
+    if a.vm is .Some(vm) { if !(vm.status is .Done | .Failed(_)) { return true } }
+    a.halt()
+    if !a.code.issues.is_empty() {
+        a.func = a.code.issues[0].func
+        let id = a.code.issues[0].id
+        a.sel = if id == 0 { .Function } else { .Shape(id) }
+        return false
+    }
+    a.runs += 1
+    a.vm = .Some(Vm.start(a.code, a.runs * 7919))
+    true
+}
+
+/// What the last step did, in words.
+pub fn App.story(a: App) -> str {
+    let .Some(vm) = a.vm else { return "" }
+    if a.trail.is_empty() { return "" }
+    explain(a.program, a.code, a.trail[a.trail.len() - 1], vm, a.lang)
+}
+
+/// How a variable reads in one cell of the trace.
+priv fn traced(vm: Vm, v: Value) -> str {
+    let .Arr(h) = v else { return v.text() }
+    std.text.join([if x is .Unset { "–" } else { x.text() } for x in vm.heap[h].items], " ")
+}
+
+/// Adds the step from `before` to `after` to the trace when it changed a variable.
+priv fn App.trace(mut a: App, before: Vm, after: Vm) {
+    if a.rows.len() >= ROW_LIMIT || before.at == 0 || after.frames.is_empty() || before.status is .AtBreak { return }
+    let top = after.frames.len() - 1
+    let unit = after.frames[top].unit
+    let now: Vec<str> = [traced(after, x) for x in after.frames[top].vars]
+    // A new call starts from nothing; a finished one is compared with the caller's own last values.
+    let old: Vec<str> = if top < before.frames.len() { [traced(before, x) for x in before.frames[top].vars] } else { [] }
+    let hot: Vec<bool> = [now[i] != (if i < old.len() { old[i] } else { "" }) for i in 0..now.len()]
+    // A loop sets its counter on the way to its own shape, so that change gets the loop's row.
+    let turn: Option<u64> = .None
+    if after.at != before.at && find(a.program.funcs[unit].body, after.at) is .Some(next) {
+        if next.kind == .For {
+            for i in 0..a.code.units[unit].slots.len() { if hot[i] && same(a.code.units[unit].slots[i].name, next.a.trim()) { turn = .Some(i) } }
+        }
+    }
+    if turn is .Some(i) {
+        let first = now.clone()
+        first[i] = if i < old.len() { old[i].clone() } else { "" }
+        let rest = hot.clone()
+        rest[i] = false
+        if rest.contains(true) { a.rows.push(Row { step: before.steps, unit, id: before.at, cells: first, hot: rest }) }
+        let only: Vec<bool> = [k == i for k in 0..now.len()]
+        a.rows.push(Row { step: after.steps, unit, id: after.at, cells: now, hot: only })
+        return
+    }
+    if !hot.contains(true) { return }
+    a.rows.push(Row { step: before.steps, unit, id: before.at, cells: now, hot })
+}
+
+priv fn cells(vm: Vm) -> u64 {
+    let n = vm.lines.len() * 4 + vm.frames.len() * 8
+    for h in vm.heap { n += h.items.len() }
+    n
+}
+
+priv fn App.advance(mut a: App) {
+    let .Some(vm) = a.vm.clone() else { return }
+    if vm.halted() { a.playing = false; return }
+    if cells(vm) <= TRAIL_CELLS {
+        if a.trail.len() >= TRAIL_LIMIT { let _ = a.trail.remove(0) catch { NotFound => return } }
+        a.trail.push(vm.clone())
+    }
+    let before = vm.clone()
+    vm.step(a.code)
+    if cells(vm) <= TRAIL_CELLS { a.trace(before, vm) }
+    // Breakpoints pause a run; stepping passes over them.
+    if vm.status is .AtBreak | .Waiting(_) | .Done | .Failed(_) { a.playing = a.playing && vm.status is .Waiting(_) }
+    a.vm = .Some(vm)
+    a.follow()
+}
+
+pub fn Pace.delay(p: Pace) -> u64 { match p { .Slow => 700, .Medium => 250, .Fast => 60, .Instant => 16 } }
+
+priv fn App.tick(mut a: App) {
+    if !a.playing { return }
+    if a.pace != .Instant { a.advance(); return }
+    // The first stretch is worth tracing; a long run past it only needs speed.
+    for _ in 0..200 {
+        if a.rows.len() >= ROW_LIMIT || a.trail.len() >= TRAIL_LIMIT || !a.playing || a.waiting() { break }
+        a.advance()
+    }
+    if !a.playing || a.waiting() || (a.rows.len() < ROW_LIMIT && a.trail.len() < TRAIL_LIMIT) { return }
+    let .Some(vm) = std.mem.replace(mut a.vm, .None) else { return }
+    vm.run(a.code, 20_000)
+    if vm.status is .AtBreak | .Done | .Failed(_) { a.playing = false }
+    a.trail.clear()
+    a.vm = .Some(vm)
+    a.follow()
+}
+
+priv fn App.change(mut a: App, next: Stmt) {
+    let _ = replace(mut a.program.funcs[a.func].body, next)
+    a.compile()
+}
+
+priv fn App.edit(mut a: App, slot: Part, text: str) {
+    let who = if a.sel is .Shape(id) { id } else { 0 }
+    if a.typing != .Some((who, slot)) {
+        a.mark()
+        a.typing = .Some((who, slot))
+    }
+    let f = a.func
+    match slot {
+        .Title => a.program.title = text.clone()
+        .FuncName => if f > 0 { a.rename(text) }
+        .RetVar => a.program.funcs[f].ret_var = text.clone()
+        .Param(i) => if i < a.program.funcs[f].params.len() { a.program.funcs[f].params[i].name = text.clone() }
+        _ => {
+            let .Some(s) = a.selected() else { return }
+            match slot { .A => s.a = text.clone(), .B => s.b = text.clone(), .C => s.c = text.clone(), _ => s.d = text.clone() }
+            a.change(s)
+        }
+    }
+    a.compile()
+}
+
+priv fn App.rename(mut a: App, text: str) { a.program.funcs[a.func].name = text.clone() }
+
+/// A function name nothing else uses.
+priv fn App.fresh_name(a: App) -> str {
+    let n: u64 = 1
+    while true {
+        let name = "func$n"
+        let used = false
+        for f in a.program.funcs { if same(f.name, name) { used = true } }
+        if !used { return name }
+        n += 1
+    }
+    ""
+}
+
+/// Leaves the document only after asking about unsaved work.
+priv fn App.leave(mut a: App, then: Then) {
+    a.sheet = .None
+    if a.dirty { a.asking = .Some(then); return }
+    a.go(then)
+}
+
+priv fn App.go(mut a: App, then: Then) {
+    a.asking = .None
+    match then {
+        .New => { a.open(Program.blank(), ""); a.sel = .Place(Gap {}) }
+        .Open => a.want = .Open
+        .Example(i) => {
+            let list = examples()
+            if i < list.len() {
+                let p = load(std.bytes.of_str(list[i].file)) catch { e => { a.notice = e.message(a.lang); return } }
+                p.title = if a.lang == .Arabic { list[i].title.clone() } else { list[i].english.clone() }
+                a.open(p, "")
+            }
+        }
+        .Exercise(i) => {
+            let list = lessons()
+            if i < list.len() { a.open(list[i].start(a.lang), ""); a.sel = .Place(Gap {}) }
+        }
+        .Arrived => a.want = .Arrived
+        .Quit => a.quitting = true
+    }
+}
+
+pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Pick(sel) => { a.sel = sel; a.tail = 0; a.typing = .None; a.sheet = .None }
+        .Extend(id) => {
+            a.typing = .None
+            if a.sel is .Shape(_) { a.tail = id } else { a.sel = .Shape(id); a.tail = 0 }
+        }
+        .SelectAll => { a.typing = .None; a.select(a.program.funcs[a.func].body.clone()) }
+        .CopyShapes => {
+            let .Some(g) = a.group() else { return }
+            a.clip = slice_at(a.program.funcs[a.func].body, g.0, g.1)
+        }
+        .CutShapes => {
+            let .Some(g) = a.group() else { return }
+            a.clip = slice_at(a.program.funcs[a.func].body, g.0, g.1)
+            a.erase()
+        }
+        .Paste => {
+            if a.clip.is_empty() { return }
+            let gap = Gap { at: a.program.funcs[a.func].body.len() }
+            if a.sel is .Place(g) { gap = g }
+            if a.group() is .Some(g) { gap = Gap { at: g.0.at + g.1, ..g.0 } }
+            a.put(a.clip.clone(), gap)
+        }
+        .Carry { id, x, y } => a.carry = .Some(Carry { id, x, y, to: a.target_at(id, x, y) })
+        .LetGo => a.carry = .None
+        .Drop => {
+            let .Some(c) = std.mem.replace(mut a.carry, .None) else { return }
+            let .Some(to) = c.to else { return }
+            if !a.picked().contains(c.id) { a.sel = .Shape(c.id); a.tail = 0 }
+            let .Some(g) = a.group() else { return }
+            a.mark()
+            let _ = move_to(mut a.program.funcs[a.func].body, g.0, g.1, to)
+            a.compile()
+        }
+        .Reach(id) => {
+            for f in 0..a.program.funcs.len() {
+                if find(a.program.funcs[f].body, id) is .Some(_) { a.func = f; a.sel = .Shape(id); a.tail = 0; a.typing = .None }
+            }
+        }
+        .Hint => if a.lesson is .Some(i) { if a.hints < lessons()[i].hints.len() { a.hints += 1 } }
+        .Check => {
+            let .Some(i) = a.lesson else { return }
+            if !a.code.issues.is_empty() {
+                let _ = a.begin()
+                a.notice = a.say("أصلح الأشكال الحمراء أولاً.", "Fix the shapes in red first.")
+                cmds.after(std.time.millis(3500), .Dismiss)
+                return
+            }
+            let l = lessons()[i].clone()
+            a.verdicts = grade(a.code, l, a.lang)
+            if a.passed() && !a.solved.contains(l.key) { a.solved.push(l.key.clone()) }
+        }
+        .Arrived => a.leave(.Arrived)
+        .Picture => { a.sheet = .None; a.want = .Picture }
+        .Pages => { a.sheet = .None; a.want = .Pages }
+        .Add(kind) => {
+            let .Place(gap) = a.sel else { return }
+            a.mark()
+            let s = a.program.make(kind)
+            let id = s.id
+            if insert(mut a.program.funcs[a.func].body, gap, s) { a.sel = .Shape(id) }
+            a.compile()
+            if kind != .Break { cmds.focus(field_id()) }
+        }
+        .Edit { slot, text } => a.edit(slot, text)
+        .SetType(ty) => { if a.selected() is .Some(s) { a.mark(); s.ty = ty; a.change(s) } }
+        .Flag => { if a.selected() is .Some(s) {
+            a.mark()
+            s.flag = !s.flag
+            if s.kind == .Declare && s.b.is_empty() { s.b = "10" }
+            a.change(s)
+        } }
+        .Delete => a.erase()
+        .Move(down) => {
+            let .Shape(id) = a.sel else { return }
+            if a.many() > 1 {
+                let .Some(g) = a.group() else { return }
+                let copy = a.program.funcs[a.func].body.clone()
+                if !down && g.0.at == 0 { return }
+                let to = Gap { at: if down { g.0.at + g.1 + 1 } else { g.0.at - 1 }, ..g.0 }
+                if slice_at(copy, Gap { at: 0, ..g.0 }, std.u64.MAX).len() < to.at || !move_to(mut copy, g.0, g.1, to) { return }
+                a.mark()
+                a.program.funcs[a.func].body = copy
+                a.compile()
+                return
+            }
+            a.mark()
+            let _ = shift(mut a.program.funcs[a.func].body, id, down)
+            a.compile()
+        }
+        .Duplicate => {
+            let .Some(g) = a.group() else { return }
+            a.put(slice_at(a.program.funcs[a.func].body, g.0, g.1), Gap { at: g.0.at + g.1, ..g.0 })
+        }
+        .Undo => a.travel(true)
+        .Redo => a.travel(false)
+        .ShowFunc(i) => { a.func = i; a.sel = .Function; a.tail = 0; a.pan = 0.0; a.typing = .None }
+        .AddFunc => {
+            a.mark()
+            let name = a.fresh_name()
+            a.program.funcs.push(Func { name })
+            a.func = a.program.funcs.len() - 1
+            a.sel = .Function
+            a.compile()
+            cmds.focus(field_id())
+        }
+        .DropFunc => {
+            if a.func == 0 { return }
+            a.mark()
+            let _ = a.program.funcs.remove(a.func) catch { NotFound => return }
+            a.func = 0
+            a.sel = .Function
+            a.compile()
+        }
+        .SetReturn(ty) => { a.mark(); a.program.funcs[a.func].ret = ty; a.compile() }
+        .AddParam => {
+            a.mark()
+            let n = a.program.funcs[a.func].params.len() + 1
+            a.program.funcs[a.func].params.push(Param { name: "p$n", ty: .Integer })
+            a.compile()
+        }
+        .DropParam(i) => { a.mark(); let _ = a.program.funcs[a.func].params.remove(i) catch { NotFound => return }; a.compile() }
+        .ParamType(i) => {
+            a.mark()
+            a.program.funcs[a.func].params[i].ty = match a.program.funcs[a.func].params[i].ty { .Integer => .Real, .Real => .Text, .Text => .Bool, .Bool => .Integer }
+            a.compile()
+        }
+        .ParamArray(i) => { a.mark(); a.program.funcs[a.func].params[i].array = !a.program.funcs[a.func].params[i].array; a.compile() }
+        .Run => if a.begin() { a.show_output(); a.playing = true; if a.pace == .Instant { a.tick() } else { a.advance() }; a.ask_answer(mut cmds) }
+        .Step => {
+            a.playing = false
+            let fresh = a.vm is .None
+            if a.begin() { a.advance() }
+            if fresh || a.vm is .Some(_) { a.ask_answer(mut cmds) }
+        }
+        .Back => {
+            a.playing = false
+            a.refused = .None
+            let before = a.trail.pop() catch { NotFound => return }
+            while !a.rows.is_empty() && a.rows[a.rows.len() - 1].step >= before.steps { let _ = a.rows.pop() catch { NotFound => return } }
+            a.vm = .Some(before)
+            a.follow()
+        }
+        .Pause => a.playing = false
+        .Stop => a.halt()
+        .Tick => {
+            let waiting = a.waiting()
+            a.tick()
+            if !waiting { a.ask_answer(mut cmds) }
+        }
+        .Typed(s) => { a.answer = s; a.refused = .None }
+        .Answer => {
+            let .Some(vm) = a.vm.clone() else { return }
+            let before = vm.clone()
+            vm.answer(a.code, a.answer) catch { why => { a.refused = .Some(why); return } }
+            if cells(vm) <= TRAIL_CELLS { a.trace(before, vm); a.trail.push(before) }
+            a.answer = ""
+            a.refused = .None
+            a.vm = .Some(vm)
+            if !a.playing { a.advance() }
+            a.ask_answer(mut cmds)
+        }
+        .Speed(p) => a.pace = p
+        .Show(p) => a.panel = p
+        .Language(t) => a.target = t
+        .Copy => { a.want = .Copy; a.notice = a.say("نُسخ الكود.", "Code copied."); cmds.after(std.time.millis(2500), .Dismiss) }
+        .Zoom(by) => a.zoom = if by == 0.0 { 1.0 } else { std.num.clamp(a.zoom + by, 0.4, 2.0) }
+        .Pan(dx) => a.pan = a.pan + dx
+        .Dark => a.dark = !a.dark
+        .Speech => { a.verdicts.clear(); a.lang = if a.lang == .Arabic { .English } else { .Arabic } }
+        .Open(s) => a.sheet = if a.sheet == s { .None } else { s }
+        .Ask(then) => a.leave(then)
+        .Go(then) => a.go(then)
+        .SaveFirst => if a.asking is .Some(then) { a.asking = .None; a.want = .SaveThen(then) }
+        .Cancel => { a.asking = .None; a.sheet = .None }
+        .Save => a.want = .Save
+        .SaveAs => a.want = .SaveAs
+        .Dismiss => a.notice = ""
+        .Escape => {
+            if a.carry is .Some(_) { a.carry = .None; return }
+            if a.asking is .Some(_) || a.sheet != .None { a.asking = .None; a.sheet = .None; return }
+            if a.tail != 0 { a.tail = 0; return }
+            if a.vm is .Some(_) { a.halt(); return }
+            a.sel = .Function
+        }
+    }
+    if a.quitting { cmds.quit() }
+}
+
+/// A run started from the code or trace stays there; anywhere else its output matters most.
+priv fn App.show_output(mut a: App) { if a.panel == .Values { a.panel = .Console } }
+
+pub fn App.waiting(a: App) -> bool {
+    if a.vm is .Some(vm) { return vm.status is .Waiting(_) }
+    false
+}
+
+priv fn App.ask_answer(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    if a.waiting() { a.panel = .Console; cmds.focus(answer_id()) }
+}
+
+priv fn App.travel(mut a: App, back: bool) {
+    let next = if back { a.past.pop() catch { NotFound => return } } else { a.future.pop() catch { NotFound => return } }
+    let now = std.mem.replace(mut a.program, next)
+    if back { a.future.push(now) } else { a.past.push(now) }
+    a.halt()
+    a.typing = .None
+    a.dirty = true
+    if a.func >= a.program.funcs.len() { a.func = 0 }
+    a.tail = 0
+    if a.sel is .Shape(_) && a.selected() is .None { a.sel = .Function }
+    if a.sel is .Place(_) { a.sel = .Function }
+    a.compile()
+}
