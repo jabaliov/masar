@@ -132,10 +132,10 @@ You need Xcode's command line tools and [Blood](https://github.com/anomalyco/blo
 
 ```bash
 git clone https://github.com/jabaliov/masar.git
-cd masar
+cd masar/app
 blood test
 mac/build.sh
-open dist/Masar.app
+open ../dist/Masar.app
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized. Using an AI assistant? Point it at [AGENTS.md](AGENTS.md).

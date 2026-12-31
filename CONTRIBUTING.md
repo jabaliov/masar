@@ -9,12 +9,15 @@ If a chart doesn't run the way you expect, attach its `.fprg` file and say what 
 You need a Mac with Apple silicon, macOS 15 or later, Xcode's command line tools, and [Blood](https://github.com/anomalyco/blood) 0.0.28.
 
 ```bash
+cd app
 blood check      # types and rules
 blood test       # all tests
 mac/build.sh     # builds dist/Masar.app
 ```
 
 ## What each file does
+
+Everything here is in `app/`.
 
 | File | Contents |
 |---|---|
@@ -38,4 +41,4 @@ mac/build.sh     # builds dist/Masar.app
 - New screens follow Apple's Human Interface Guidelines, in both languages and in light and dark.
 - Don't add charts from other sites unless their license allows it.
 
-An exercise is a good first contribution: they are all in `lessons.blood`, each with its text, three hints and tests.
+An exercise is a good first contribution: they are all in `app/lessons.blood`, each with its text, three hints and tests.

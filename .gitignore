@@ -6,7 +6,7 @@
 *.exp
 *.o
 *.obj
-/masar
+/app/masar
 dist/
 samples/flowgorithm.org/
 .DS_Store

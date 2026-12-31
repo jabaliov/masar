@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# GitHub does not know Blood yet, and the helper files would hide what the app is written in.
+app/mac/** linguist-detectable=false
+scripts/** linguist-detectable=false

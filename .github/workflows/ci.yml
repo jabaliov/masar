@@ -19,15 +19,15 @@ jobs:
       - name: Privacy check
         run: ./scripts/check-privacy.sh
       - name: Scripts
-        run: bash -n scripts/install.sh && bash -n mac/build.sh
+        run: bash -n scripts/install.sh && bash -n app/mac/build.sh
       - name: Install Blood
         run: |
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-macos-arm64.tar.gz" -o "$RUNNER_TEMP/blood.tgz"
           echo "$BLOOD_SHA256  $RUNNER_TEMP/blood.tgz" | shasum -a 256 -c
           mkdir "$RUNNER_TEMP/blood" && tar -xzf "$RUNNER_TEMP/blood.tgz" -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-      - run: blood check
-      - run: blood test
-      - run: mac/build.sh
+      - run: cd app && blood check
+      - run: cd app && blood test
+      - run: app/mac/build.sh
       - name: The built app runs a chart
         run: test "$(echo 5 | dist/Masar.app/Contents/MacOS/Masar --run samples/factorial.fprg | tail -1 | grep -c 120)" = 1
