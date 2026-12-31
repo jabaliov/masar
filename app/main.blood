@@ -15,6 +15,7 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>) {
     if a.inbox >= 0 { sh.fd(a.inbox, .Inbox) }
     if !a.notice.is_empty() { sh.every("notice", std.time.millis(6000), .Dismiss) }
     if a.dirty { sh.every("keep", std.time.millis(5000), .Keep) }
+    if a.work() is .Some(_) { sh.every("clock", std.time.millis(1000), .Second) }
     if a.playing && !a.waiting() { sh.every("run", std.time.millis(a.pace.delay().to_i64()), .Tick) }
 }
 
@@ -55,12 +56,17 @@ priv fn restore(mut a: App) needs { std.sys.Process } {
     a.lang = if arabic { .Arabic } else { .English }
     a.auto_check = setting(PREFS, "updates") != "off"
     for p in setting(PREFS, "recent").lines() { if p.starts_with("/") { a.recent.push(p.clone()) } }
-    let known = [l.key.clone() for l in lessons()]
-    for key in setting(PREFS, "solved").split(",") { if known.contains(key) && !a.solved.contains(key) { a.solved.push(key.clone()) } }
+    a.who = setting(PREFS, "student")
+    for key in setting(PREFS, "solved").split(",") { if !key.is_empty() && !a.solved.contains(key) { a.solved.push(key.clone()) } }
 }
 
 priv fn read(mut a: App, path: str) needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) catch { _ => { a.notice = a.say("تعذر فتح الملف.", "The file couldn’t be opened."); return } }
+    if path.ends_with(".masar") {
+        a.take_file(std.text.from_utf8(bytes) catch { _ => "" }, path)
+        if a.path == path { a.recall(path) }
+        return
+    }
     let p = load(bytes) catch { e => { a.notice = e.message(a.lang); return } }
     a.open(p, path)
     a.recall(path)
@@ -77,6 +83,54 @@ priv fn keep_draft(a: App) needs { std.sys.Env, std.sys.Fs } {
     // Losing the safety copy must never interrupt the work itself.
     let _: Option<()> = try std.sys.Fs.make_dir_all(std.path.parent(path) catch { NotFound => return })
     let _: Option<()> = try std.sys.Fs.write_atomic(path, save(a.program))
+}
+
+/// Where sets, results and progress are kept.
+pub fn stores() -> Option<str> needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    .Some("$home/Library/Application Support/Masar")
+}
+
+pub fn put_away(p: Parcel) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(root) = stores() else { return }
+    let dir = match p.to { .Set | .Drop => "$root/Sets", .Result => "$root/Results", .Progress => root }
+    let path = "$dir/${p.name}.masar"
+    // Nothing a student is doing should stop because one of these couldn't be written.
+    if p.to == .Drop { let _: Option<()> = try std.sys.Fs.remove(path); return }
+    let _: Option<()> = try std.sys.Fs.make_dir_all(dir)
+    let _: Option<()> = try std.sys.Fs.write_atomic(path, std.bytes.of_str(p.text))
+}
+
+/// The sets kept on this Mac, leaving out files that can't be read.
+pub fn kept_sets() -> Vec<Pack> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(root) = stores() else { return [] }
+    let out: Vec<Pack> = []
+    let list = std.sys.Fs.list("$root/Sets") catch { _ => return [] }
+    let names: Vec<str> = [e.name.clone() for e in list if e.name.ends_with(".masar")]
+    names.sort()
+    for n in names {
+        let text = std.sys.Fs.read_text("$root/Sets/$n") catch { _ => continue }
+        let doc = doc_from(text) catch { _ => continue }
+        if doc is .Packs { list, .. } { for p in list { if !built_in(p.key) { out.push(p.clone()) } } }
+    }
+    out
+}
+
+pub fn kept_progress() -> Vec<Attempt> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(root) = stores() else { return [] }
+    progress_from(std.sys.Fs.read_text("$root/progress.masar") catch { _ => return [] })
+}
+
+/// Reads the sets again: an AI tool may have added one while the window was open.
+priv fn restock(mut a: App) needs { std.sys.Env, std.sys.Fs } { a.library = [first_steps(), read_and_fix()]; for p in kept_sets() { a.library.push(p.clone()) } }
+
+/// Saves a set or a result where the person wants it.
+priv fn give(mut a: App) needs { std.sys.Fs, ui.desktop.Host } {
+    let .Some(g) = std.mem.replace(mut a.gift, .None) else { return }
+    let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("${g.0.replace("/", "-")}.masar"), allowed_extensions: ["masar"] }) catch { _ => { a.notice = a.say("تعذر فتح نافذة الحفظ.", "The save window couldn’t be opened."); .None } }
+    let .Some(path) = picked else { return }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(g.1)) catch { _ => { a.notice = a.say("تعذر حفظ الملف. جرّب مكاناً آخر.", "The file couldn’t be saved. Try another place."); return } }
+    a.notice = a.say("حُفظ الملف.", "File saved.")
 }
 
 priv fn drop_draft() needs { std.sys.Env, std.sys.Fs } {
@@ -100,11 +154,11 @@ priv fn write(mut a: App, elsewhere: bool) -> bool needs { std.sys.Fs, ui.deskto
     let path = a.path.clone()
     if elsewhere || path.is_empty() {
         let name = if a.program.title.trim().is_empty() { a.say("مخطط", "Flowchart") } else { a.program.title.replace("/", "-") }
-        let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("$name.fprg"), allowed_extensions: ["fprg"] }) catch { _ => { a.notice = a.say("تعذر فتح نافذة الحفظ.", "The save window couldn’t be opened."); .None } }
+        let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("$name.fprg"), allowed_extensions: ["fprg", "masar"] }) catch { _ => { a.notice = a.say("تعذر فتح نافذة الحفظ.", "The save window couldn’t be opened."); .None } }
         let .Some(chosen) = picked else { return false }
         path = chosen
     }
-    std.sys.Fs.write_atomic(path, save(a.program)) catch { _ => { a.notice = a.say("تعذر حفظ الملف. جرّب مكاناً آخر.", "The file couldn’t be saved. Try another place."); return false } }
+    std.sys.Fs.write_atomic(path, if path.ends_with(".masar") { std.bytes.of_str(chart_file(a.program)) } else { save(a.program) }) catch { _ => { a.notice = a.say("تعذر حفظ الملف. جرّب مكاناً آخر.", "The file couldn’t be saved. Try another place."); return false } }
     a.path = path.clone()
     a.dirty = false
     a.recall(path)
@@ -158,6 +212,8 @@ fn heard(mut a: App, line: str) -> Option<Msg> {
         a.latest = v
         return .Some(.Heard(.Found))
     }
+    if line == "focus:0" { return .Some(.Away(true)) }
+    if line == "focus:1" { return .Some(.Away(false)) }
     match line { "news:offline" => .Some(.Heard(.Offline)), "news:ready" => .Some(.Heard(.Ready)), "news:refused" => .Some(.Heard(.Refused)), "news:fixed" => .Some(.Heard(.Fixed)), _ => .None }
 }
 
@@ -200,7 +256,7 @@ priv fn reveal(mut r: ui.app.Runner<Win, Msg>, mut a: App, sel: Sel) {
     r.invalidate_all()
 }
 
-priv fn window(mut a: App, live: bool) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.sys.Env, Bridge } {
+priv fn window(mut a: App, live: bool) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, Bridge } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -211,12 +267,17 @@ priv fn window(mut a: App, live: bool) -> u8 needs { ui.WindowHost, ui.desktop.H
     let was = (a.dark, a.lang)
     let auto_was = a.auto_check
     let recent = a.recent.clone()
+    let who = a.who.clone()
     let menus: Option<(Speech, Vec<str>)> = .None
     let kept: u64 = if a.dirty { std.u64.MAX } else { 0 }
     let started = false
     let solved = a.solved.len()
     let shown: (u64, Sel) = (0, .Function)
     while r.next(mut a, shell, { _, s, mut v => draw(s, mut v) }, update) {
+        let cmds = ui.Cmds.new<Msg>()
+        let sheet = a.sheet
+        a.clock((std.time.wall_ns() / 1_000_000).to_u64(), mut cmds)
+        if a.sheet != sheet { r.invalidate_all(); r.wake_now() }
         // Keep the shape in question on screen as a run moves or a mistake is picked.
         let here = (a.func, if a.vm is .Some(_) && a.current() != 0 { Sel.Shape(a.current()) } else { a.sel })
         if here != shown {
@@ -233,6 +294,7 @@ priv fn window(mut a: App, live: bool) -> u8 needs { ui.WindowHost, ui.desktop.H
             let _ = r.send(mut a, .Main, .Settle, update)
             if live && a.auto_check { a.quiet = true; Bridge.check() }
         }
+        if a.who != who { who = a.who.clone(); keep("student", who) }
         if a.recent != recent { recent = a.recent.clone(); keep("recent", std.text.join(a.recent, "\n")) }
         if a.auto_check != auto_was { auto_was = a.auto_check; keep("updates", if auto_was { "on" } else { "off" }) }
         if live && kept != 0 && !a.dirty { kept = 0; drop_draft() }
@@ -241,10 +303,19 @@ priv fn window(mut a: App, live: bool) -> u8 needs { ui.WindowHost, ui.desktop.H
         was = (a.dark, a.lang)
         if a.solved.len() != solved { solved = a.solved.len(); keep("solved", std.text.join(a.solved, ",")) }
         let want = std.mem.replace(mut a.want, .Nothing)
+        for p in std.mem.replace(mut a.outbox, []) { if live { put_away(p) } }
         match want {
             .Nothing => continue
+            .Shelf => if live { restock(mut a) }
+            .Words => { let text = a.words.clone(); let _ = r.with_window(.Main) { mut sh => let _ = sh.clipboard_write(text) } }
+            .Read => {
+                let got = ""
+                let _ = r.with_window(.Main) { mut sh => got = sh.clipboard_read() ?? "" }
+                let _ = r.send(mut a, .Main, .Pasted(got), update)
+            }
+            .Give => give(mut a)
             .Open => {
-                let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { allowed_extensions: ["fprg"] }) catch { _ => { a.notice = a.say("تعذر فتح نافذة اختيار الملف.", "The file window couldn’t be opened."); .None } }
+                let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { allowed_extensions: ["fprg", "masar"] }) catch { _ => { a.notice = a.say("تعذر فتح نافذة اختيار الملف.", "The file window couldn’t be opened."); .None } }
                 if picked is .Some(paths) { if paths.len() > 0 { read(mut a, paths[0]) } }
             }
             .Inbox => {
@@ -293,6 +364,8 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
     restore(mut a)
     // Extra arguments come from tests and pictures, which must not touch the person's own work.
     let live = args.len() <= 1
+    if live { for p in kept_sets() { a.library.push(p.clone()) }; a.history = kept_progress() }
+    a.now = (std.time.wall_ns() / 1_000_000).to_u64()
     if args.len() > 0 { read(mut a, args[0]) } else { recover(mut a) }
     provide { ui.WindowHost, Bridge, ui.desktop.DesktopSys, ui.desktop.Host.Live } { window(mut a, live) }
 }

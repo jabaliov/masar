@@ -9,14 +9,14 @@ pub enum Panel { Console, Values, Trace, Source }
 
 /// One editable text in the inspector.
 @derive(Copy, Eq, Show)
-pub enum Part { A, B, C, D, FuncName, RetVar, Param(u64), Title, Author }
+pub enum Part { A, B, C, D, FuncName, RetVar, Param(u64), Title, Author, Form(Entry) }
 
 @derive(Copy, Eq, Show)
-pub enum Then { New, Open, Example(u64), Exercise(u64), Recent(u64), Arrived, Relaunch, Quit }
+pub enum Then { New, Open, Example(u64), Question { pack: u64, at: u64 }, Draft, Recent(u64), Arrived, Relaunch, Quit }
 
 /// The sheet covering the window, if any.
 @derive(Copy, Eq, Show)
-pub enum Sheet { None, Examples, Exercises, Export, About, Keys }
+pub enum Sheet { None, Examples, Exercises, Export, About, Keys, Set, Result, Make, Stuck, DraftSet, DraftQuest }
 
 /// Where a dragged shape is, in chart coordinates.
 @derive(Copy, Eq, Show)
@@ -27,7 +27,7 @@ pub struct Row { step: u64, unit: u64, id: u64, cells: Vec<str>, hot: Vec<bool> 
 
 /// Work the window loop does, because it needs files or dialogs.
 @derive(Copy, Eq, Show)
-pub enum Want { Nothing, Open, Inbox, Arrived, Recent(u64), Save, SaveAs, SaveThen(Then), Copy, Picture, Pages, Clip, Print, Draft, Menu, Check, Fetch, Relaunch, Visit(Page) }
+pub enum Want { Nothing, Open, Inbox, Arrived, Recent(u64), Save, SaveAs, SaveThen(Then), Copy, Picture, Pages, Clip, Print, Draft, Menu, Check, Fetch, Relaunch, Visit(Page), Words, Read, Give, Shelf }
 
 @derive(Copy, Eq, Show)
 pub enum Pace { Slow, Medium, Fast, Instant }
@@ -131,6 +131,28 @@ pub enum Msg {
     /// Clears the list of recent files.
     Forget
     Visit(Page)
+    /// Opens the page of one set.
+    Shelf(u64)
+    /// Submits the open question of an exam.
+    Hand
+    /// The next question while practising.
+    Next
+    AnswerOwn
+    Extra(u64)
+    ByLevel
+    CopyWish
+    PasteSet
+    /// What was on the clipboard.
+    Pasted(str)
+    CopyFlaws
+    CopyStuck
+    GiveResult
+    LeaveSet
+    Draft(Edit)
+    /// Another app came forward, or this one did again.
+    Away(bool)
+    /// A second passed.
+    Second
 }
 
 pub struct App {
@@ -163,7 +185,38 @@ pub struct App {
     clip: Vec<Stmt> = []
     carry: Option<Carry> = .None
     rows: Vec<Row> = []
-    lesson: Option<u64> = .None
+    library: Vec<Pack> = []
+    /// The set whose page is open.
+    shelf: u64 = 0
+    sit: Option<Sitting> = .None
+    history: Vec<Attempt> = []
+    /// Milliseconds since 1970, kept up to date by whoever owns the window.
+    now: u64 = 0
+    touched: u64 = 0
+    away: bool = false
+    away_since: u64 = 0
+    /// Which question the copied shapes came from.
+    clip_from: str = ""
+    who: str = ""
+    extra: u64 = 0
+    wish: str = ""
+    by_level: bool = false
+    guess: str = ""
+    draft: Option<Pack> = .None
+    draft_at: u64 = 0
+    draft_ms: u64 = 0
+    flaws: Vec<Flaw> = []
+    checked: bool = false
+    strong: Score = Score {}
+    /// The first press of a button that deletes only asks.
+    sure: bool = false
+    raw: Option<(Entry, str)> = .None
+    /// A chart to open once the present one has been dealt with.
+    leave_for: Option<Program> = .None
+    outbox: Vec<Parcel> = []
+    /// A file to hand over, by name, and a text to copy.
+    gift: Option<(str, str)> = .None
+    words: str = ""
     hints: u64 = 0
     verdicts: Vec<Verdict> = []
     /// Keys of the exercises solved so far.
@@ -202,7 +255,7 @@ const TRAIL_CELLS: u64 = 5000
 const ROW_LIMIT: u64 = 500
 
 pub fn App.new() -> App {
-    let a = App { program: Program.blank() }
+    let a = App { program: Program.blank(), library: [first_steps(), read_and_fix()] }
     a.sel = .Place(Gap {})
     a.compile()
     a
@@ -212,8 +265,15 @@ pub fn App.say(a: App, ar: str, en: str) -> str { if a.lang == .Arabic { ar.clon
 
 priv fn App.compile(mut a: App) { a.code = compile(a.program) }
 
-/// Replaces the document, forgetting the old one's history.
+/// Opens a document, and its question when it belongs to one.
 pub fn App.open(mut a: App, move p: Program, path: str) {
+    a.show_document(move p, path)
+    a.sit = .None
+    if quest_of(a.program, a.library) is .Some(hit) { if !a.library[hit.0].exam { a.sit_down(hit.0, hit.1, hit.2, true) } }
+}
+
+/// Replaces the document, forgetting the old one's history.
+pub fn App.show_document(mut a: App, move p: Program, path: str) {
     a.program = p
     a.path = path.clone()
     a.dirty = false
@@ -225,13 +285,12 @@ pub fn App.open(mut a: App, move p: Program, path: str) {
     a.typing = .None
     a.halt()
     a.pan = 0.0
-    a.lesson = lesson_of(a.program)
     a.hints = 0
     a.verdicts.clear()
     a.compile()
 }
 
-priv fn App.halt(mut a: App) {
+pub fn App.halt(mut a: App) {
     a.vm = .None
     a.trail.clear()
     a.rows.clear()
@@ -342,7 +401,7 @@ priv fn App.follow(mut a: App) {
 }
 
 /// Starts a run unless the chart has mistakes, which it selects instead.
-priv fn App.begin(mut a: App) -> bool {
+pub fn App.begin(mut a: App) -> bool {
     if a.vm is .Some(vm) { if !(vm.status is .Done | .Failed(_)) { return true } }
     a.halt()
     if !a.code.issues.is_empty() {
@@ -487,6 +546,7 @@ priv fn App.fresh_name(a: App) -> str {
 priv fn App.leave(mut a: App, then: Then) {
     a.sheet = .None
     a.ring = .None
+    if a.examining() { a.asking = .Some(then); return }
     if a.dirty { a.asking = .Some(then); return }
     a.go(then)
 }
@@ -504,10 +564,8 @@ priv fn App.go(mut a: App, then: Then) {
                 a.open(p, "")
             }
         }
-        .Exercise(i) => {
-            let list = lessons()
-            if i < list.len() { a.open(list[i].start(a.lang), ""); a.sel = .Place(Gap {}) }
-        }
+        .Question { pack, at } => a.sit_down(pack, at, a.now | 1)
+        .Draft => if std.mem.replace(mut a.leave_for, .None) is .Some(p) { a.open(p, "") }
         .Recent(i) => a.want = .Recent(i)
         .Arrived => a.want = .Arrived
         .Relaunch => a.want = .Relaunch
@@ -515,7 +573,41 @@ priv fn App.go(mut a: App, then: Then) {
     }
 }
 
+/// Notes what the student does, for the record of the open question.
+priv fn App.watch(mut a: App, msg: Msg) {
+    if a.sit is .None { return }
+    match msg {
+        .Add(_) | .Duplicate | .AddFunc => a.beat(.Add)
+        .Delete | .Wipe(_) => a.beat(.Delete, std.num.max(a.many(), 1))
+        .CutShapes => a.beat(.Delete, std.num.max(a.many(), 1))
+        .Paste => if !a.clip.is_empty() { a.beat(if a.clip_from == a.where_am_i() { .Paste } else { .Foreign }, count(a.clip)) }
+        .Drop => if a.carry is .Some(c) { if c.to is .Some(_) { a.beat(.Move) } }
+        .Move(_) => a.beat(.Move)
+        .Undo => a.beat(.Undo)
+        .Redo => a.beat(.Redo)
+        .Run => a.beat(.Run)
+        .Step => a.beat(.Step)
+        .Hint => a.beat(.Hint)
+        .SetType(_) | .Flag => a.beat(.Type)
+        .Edit { slot, text } => {
+            let .Some(s) = a.selected() else { return }
+            let old = match slot { .A => s.a.len(), .B => s.b.len(), .C => s.c.len(), .D => s.d.len(), _ => return }
+            // One key adds a few bytes at most; more at once was pasted.
+            if text.len() > old + 6 { a.beat(.Insert, text.len() - old) } else { a.beat(.Type) }
+        }
+        .Pick(_) | .Extend(_) | .Walk(_) | .Typed(_) | .Answer | .Carry { .. } => a.touched = a.now
+        _ => {}
+    }
+}
+
+/// A name for the open question, to tell where copied shapes came from.
+priv fn App.where_am_i(a: App) -> str {
+    let .Some(s) = a.sit else { return "" }
+    "${s.pack.key}/${s.at}/${s.began}"
+}
+
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    a.watch(msg)
     match move msg {
         .Pick(sel) => { a.sel = sel; a.tail = 0; a.typing = .None; a.sheet = .None; a.ring = .None; cmds.focus(plane_id()) }
         .Extend(id) => {
@@ -527,10 +619,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CopyShapes => {
             let .Some(g) = a.group() else { return }
             a.clip = slice_at(a.program.funcs[a.func].body, g.0, g.1)
+            a.clip_from = a.where_am_i()
         }
         .CutShapes => {
             let .Some(g) = a.group() else { return }
             a.clip = slice_at(a.program.funcs[a.func].body, g.0, g.1)
+            a.clip_from = a.where_am_i()
             a.erase()
         }
         .Paste => {
@@ -556,19 +650,43 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if find(a.program.funcs[f].body, id) is .Some(_) { a.func = f; a.sel = .Shape(id); a.tail = 0; a.typing = .None }
             }
         }
-        .Hint => if a.lesson is .Some(i) { if a.hints < lessons()[i].hints.len() { a.hints += 1 } }
-        .Check => {
-            let .Some(i) = a.lesson else { return }
-            if !a.code.issues.is_empty() {
-                let _ = a.begin()
-                a.notice = a.say("أصلح الأشكال الحمراء أولاً.", "Fix the shapes in red first.")
-                cmds.after(std.time.millis(3500), .Dismiss)
-                return
-            }
-            let l = lessons()[i].clone()
-            a.verdicts = grade(a.code, l, a.lang)
-            if a.passed() && !a.solved.contains(l.key) { a.solved.push(l.key.clone()) }
+        .Hint => {
+            let .Some(w) = a.work() else { return }
+            if a.examining() || a.hints >= w.quest.hints.len() { return }
+            a.hints += 1
+            if std.mem.replace(mut a.sit, .None) is .Some(s) { let x = s.clone(); x.works[x.at].hints += 1; a.sit = .Some(x) }
         }
+        .Check => a.check(mut cmds)
+        .Hand => if a.examining() { a.hand(false, mut cmds) }
+        .Next => { a.next_quest(); cmds.focus(plane_id()) }
+        .AnswerOwn => a.answer_own()
+        .Second => {}
+        .Away(gone) => {
+            if gone { a.away_since = a.now }
+            else if a.away && a.now > a.away_since { a.beat(.Away, (a.now - a.away_since) / 1000) }
+            a.away = gone
+        }
+        .Shelf(i) => { a.shelf = i; a.sure = false; a.row = 0; a.sheet = .Set; let ids = a.sheet_choices(); if !ids.is_empty() { cmds.focus(ids[0]) } }
+        .Extra(n) => a.extra = n
+        .ByLevel => a.by_level = !a.by_level
+        .CopyWish => { a.words = a.wish_text(); a.want = .Words; a.notice = a.say("نُسخ الطلب. الصقه في محادثة ذكاء اصطناعي.", "Request copied. Paste it into an AI chat."); cmds.after(std.time.millis(4000), .Dismiss) }
+        .PasteSet => a.want = .Read
+        .Pasted(s) => { a.paste_set(s); if a.flaws.is_empty() { a.notice = a.say("أُضيفت المجموعة، وكل أسئلتها تعمل.", "Set added. Every question works."); cmds.after(std.time.millis(4000), .Dismiss) } }
+        .CopyFlaws => { a.words = "Masar refused some questions. Fix these and send the whole JSON again:\n${flaws_text(a.flaws, .English)}"; a.want = .Words; a.notice = a.say("نُسخت الملاحظات.", "Notes copied."); cmds.after(std.time.millis(2500), .Dismiss) }
+        .CopyStuck => {
+            if a.examining() || a.work() is .None { return }
+            a.words = a.stuck_text()
+            a.want = .Words
+            a.beat(.Stuck)
+            if std.mem.replace(mut a.sit, .None) is .Some(s) { let x = s.clone(); x.works[x.at].stuck += 1; a.sit = .Some(x) }
+            a.guess = ""
+            a.sheet = .None
+            a.notice = a.say("نُسخ. الصقه في أي ذكاء اصطناعي وأرسله.", "Copied. Paste it into any AI chat and send it.")
+            cmds.after(std.time.millis(4000), .Dismiss)
+        }
+        .GiveResult => if a.sit is .Some(s) { if s.over { a.gift = .Some(("${s.pack.name(a.lang)}${if a.who.trim().is_empty() { "" } else { " - ${a.who.trim()}" }}", result_file(s, a.who))); a.want = .Give } }
+        .LeaveSet => { a.sit = .None; a.sheet = .None; a.show_document(Program.blank(), ""); a.sel = .Place(Gap {}); cmds.focus(plane_id()) }
+        .Draft(e) => a.draft_edit(e, mut cmds)
         .Arrived => a.leave(.Arrived)
         .Picture => { a.sheet = .None; a.want = .Picture }
         .Pages => { a.sheet = .None; a.want = .Pages }
@@ -582,7 +700,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.compile()
             cmds.focus(if kind == .Break { plane_id() } else { field_id() })
         }
-        .Edit { slot, text } => a.edit(slot, text)
+        .Edit { slot, text } => if slot is .Form(e) { a.fill_in(e, text) } else { a.edit(slot, text) }
         .SetType(ty) => { if a.selected() is .Some(s) { a.mark(); s.ty = ty; a.change(s) } }
         .Flag => { if a.selected() is .Some(s) {
             a.mark()
@@ -646,6 +764,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.compile()
         }
         .ParamArray(i) => { a.mark(); a.program.funcs[a.func].params[i].array = !a.program.funcs[a.func].params[i].array; a.compile() }
+        .Run | .Step | .Back if a.sealed() => { a.notice = a.say("توقّع الناتج أولاً بدون تشغيل.", "Work it out first, without running it."); cmds.after(std.time.millis(3000), .Dismiss) }
         .Run => if a.begin() { a.show_output(); a.playing = true; if a.pace == .Instant { a.tick() } else { a.advance() }; a.ask_answer(mut cmds) }
         .Step => {
             a.playing = false
@@ -690,7 +809,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Speech => { a.verdicts.clear(); a.lang = if a.lang == .Arabic { .English } else { .Arabic } }
         .Open(s) => {
             a.ring = .None
+            if s == .Stuck && (a.examining() || a.work() is .None) { return }
+            if a.examining() && (s == .Exercises || s == .Make || s == .Examples || s == .DraftSet) { a.notice = a.say("أنهِ الاختبار أولاً.", "Finish the exam first."); cmds.after(std.time.millis(3000), .Dismiss); return }
             a.sheet = if a.sheet == s { .None } else { s }
+            a.sure = false
+            if s == .Make { a.flaws.clear() }
+            if s == .Exercises && a.want == .Nothing { a.want = .Shelf }
             a.row = 0
             let ids = a.sheet_choices()
             cmds.focus(if ids.is_empty() { plane_id() } else { ids[0] })
@@ -702,16 +826,19 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(ids[a.row])
         }
         .Ask(then) => { a.leave(then); a.row = 0; if a.asking is .Some(_) { cmds.focus(a.sheet_choices()[0]) } }
-        .Go(then) => a.go(then)
+        .Go(then) => {
+            if a.examining() { a.finish(mut cmds); if then != .Quit && then != .Relaunch { return } }
+            a.go(then)
+        }
         .SaveFirst => if a.asking is .Some(then) { a.asking = .None; a.want = .SaveThen(then) }
-        .Cancel => { a.asking = .None; a.sheet = .None; a.ring = .None; cmds.focus(plane_id()) }
+        .Cancel => { if a.sheet == .Result && a.asking is .None { update(mut a, .LeaveSet, mut cmds); return }; a.asking = .None; a.sheet = .None; a.ring = .None; cmds.focus(plane_id()) }
         .Save => a.want = .Save
         .SaveAs => a.want = .SaveAs
         .Dismiss => a.notice = ""
         .Escape => {
             if a.carry is .Some(_) { a.carry = .None; return }
             if a.ring is .Some(_) { a.ring = .None; cmds.focus(plane_id()); return }
-            if a.asking is .Some(_) || a.sheet != .None { a.asking = .None; a.sheet = .None; cmds.focus(plane_id()); return }
+            if a.asking is .Some(_) || a.sheet != .None { if a.sheet == .Result && a.asking is .None { update(mut a, .LeaveSet, mut cmds); return }; a.asking = .None; a.sheet = .None; cmds.focus(plane_id()); return }
             if a.tail != 0 { a.tail = 0; return }
             if a.vm is .Some(_) { a.halt(); return }
             a.sel = .Function
@@ -767,7 +894,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.spin = ((a.spin.to_i64() + by + n) % n).to_u64()
         }
         .Settle => { a.typing = .None; cmds.focus(plane_id()) }
-        .Clear { slot, field } => { a.typing = .None; a.edit(slot, ""); cmds.focus(field) }
+        .Clear { slot, field } => { a.typing = .None; if slot is .Form(e) { a.fill_in(e, "") } else { a.edit(slot, "") }; cmds.focus(field) }
         .ClearAnswer => { a.answer = ""; a.refused = .None; cmds.focus(answer_id()) }
         .Turn(next) => {
             let n = a.program.funcs.len()
@@ -801,7 +928,7 @@ pub fn App.command(a: App, name: str) -> Option<Msg> {
     if name.starts_with("recent:") { return .Some(.Ask(.Recent(std.num.parse_u64(name[7..name.len()]) catch { _ => return .None }))) }
     if name.starts_with("panel:") { return .Some(.Show(match name { "panel:0" => .Console, "panel:1" => .Values, "panel:2" => .Trace, _ => .Source })) }
     .Some(match name {
-        "about" => .Open(.About), "updates" => .CheckNews, "keys" => .Open(.Keys), "examples" => .Open(.Examples), "exercises" => .Open(.Exercises), "export" => .Open(.Export)
+        "about" => .Open(.About), "updates" => .CheckNews, "keys" => .Open(.Keys), "examples" => .Open(.Examples), "exercises" => .Open(.Exercises), "make" => .Open(.Make), "newset" => .Draft(.New), "export" => .Open(.Export)
         "new" => .Ask(.New), "open" => .Ask(.Open), "save" => .Save, "saveas" => .SaveAs, "print" => .Print, "forget" => .Forget
         "add" => .RingHere, "edit" => .Enter, "duplicate" => .Duplicate, "delete" => .Delete, "up" => .Move(false), "down" => .Move(true)
         "cut" => .CutShapes, "copy" => .CopyShapes, "paste" => .Paste, "function" => .AddFunc, "previous" => .Turn(false), "next" => .Turn(true)

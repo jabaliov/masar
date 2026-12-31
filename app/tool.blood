@@ -3,16 +3,25 @@ namespace masar
 
 /// `masar --run FILE` reads answers from standard input. `masar --code LANGUAGE FILE` prints source.
 /// `masar --export FILE OUT.png` or `OUT.pdf` draws the chart.
+/// `masar --mcp` serves an AI app.
 pub fn command_line(args: Vec<str>) -> u8 needs { std.sys.Host, Bridge } fails { std.sys.IoError, std.Malformed } {
+    if args.len() == 1 && args[0] == "--mcp" { return serve() }
+    if args.len() == 1 && args[0] == "--desk" { return desk()? }
     let run = args.len() == 2 && args[0] == "--run"
     let print = args.len() == 3 && args[0] == "--code"
     let draw = args.len() == 3 && args[0] == "--export"
     if !run && !print && !draw {
-        std.sys.Stdio.eprintln("masar --run FILE\nmasar --code python|javascript|java|c#|c++|swift|blood|pseudo FILE\nmasar --export FILE OUT.png|OUT.pdf")
+        std.sys.Stdio.eprintln("masar --run FILE\nmasar --code python|javascript|java|c#|c++|swift|blood|pseudo FILE\nmasar --export FILE OUT.png|OUT.pdf\nmasar --mcp")
         return 2
     }
     let bytes = std.sys.Fs.read(if draw { args[1] } else { args[args.len() - 1] })?
-    let p = load(bytes) catch { e => { std.sys.Stdio.eprintln(e.message(.English)); return 1 } }
+    let file = if draw { args[1].clone() } else { args[args.len() - 1].clone() }
+    let p = Program.blank()
+    if file.ends_with(".masar") {
+        let text = std.text.from_utf8(bytes)?
+        let doc = doc_from(text) catch { f => { std.sys.Stdio.eprintln(f.show(.English)); return 1 } }
+        match doc { .Chart(c) => p = c.clone(), .Packs { .. } => { std.sys.Stdio.eprintln("This file holds questions, not one chart."); return 1 } }
+    } else { p = load(bytes) catch { e => { std.sys.Stdio.eprintln(e.message(.English)); return 1 } } }
     if draw {
         let pdf = args[2].ends_with(".pdf")
         // Masar's own files are in Arabic when their title is.
@@ -48,6 +57,31 @@ pub fn command_line(args: Vec<str>) -> u8 needs { std.sys.Host, Bridge } fails {
                 next += 1
             }
             _ => {}
+        }
+    }
+    0
+}
+
+/// Speaks the web page's messages over standard input and output, one a line, so the page can be tried without a browser build.
+priv fn desk() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let d = Desk.new()
+    let room = std.bytes.Bytes.new()
+    while true {
+        let from = room.len()
+        if std.sys.Stdio.read_in(mut room)? == 0 { return 0 }
+        let start: u64 = 0
+        let end = room.len()
+        for i in from..end {
+            if room.view_of()[i] != 10 { continue }
+            let line = std.text.from_utf8_slice(room.view_of()[start..i]) catch { _ => "" }
+            std.sys.Stdio.write_out(std.bytes.of_str(d.answer(line).replace("\n", "")))?
+            std.sys.Stdio.write_out(std.bytes.of_str("\n"))?
+            start = i + 1
+        }
+        if start > 0 {
+            let rest = room.view_of()[start..end].to_vec()
+            room.clear()
+            room.push_bytes(rest)
         }
     }
     0

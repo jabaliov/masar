@@ -1,36 +1,9 @@
-/// Exercises a learner solves with a chart, and the checks that mark them.
+/// The exercises that come with Masar.
 namespace masar
 
-/// One trial: what gets typed in, and what must come out after the last answer.
-/// `nums` must be the last numbers shown, in order. `word` must appear and `never` must not; `|` separates spellings.
-pub struct Trial { given: Vec<str>, nums: Vec<f64> = [], word: str = "", never: str = "" }
-
-pub struct Lesson {
-    /// Stays the same for good: saved charts and progress refer to it.
-    key: str
-    title: (str, str)
-    task: (str, str)
-    /// From a nudge to nearly the answer.
-    hints: Vec<(str, str)>
-    trials: Vec<Trial>
-}
-
-/// How one trial went.
-pub struct Verdict { ok: bool, given: str, want: str, got: str, why: str = "" }
-
-const LESSON_MARK: str = "masar-lesson:"
-/// Enough for any sensible answer to these exercises; more means a loop that never ends.
-const TRIAL_STEPS: u64 = 100_000
-
-priv fn pick(both: (str, str), lang: Speech) -> str { if lang == .Arabic { both.0.clone() } else { both.1.clone() } }
-
-pub fn Lesson.name(l: Lesson, lang: Speech) -> str { pick(l.title, lang) }
-pub fn Lesson.text(l: Lesson, lang: Speech) -> str { pick(l.task, lang) }
-pub fn Lesson.hint(l: Lesson, i: u64, lang: Speech) -> str { pick(l.hints[i], lang) }
-
-pub fn lessons() -> Vec<Lesson> {
+pub fn lessons() -> Vec<Quest> {
     [
-        Lesson {
+        Quest {
             key: "area", title: ("مساحة المستطيل", "Area of a Rectangle")
             task: ("اقرأ طول المستطيل ثم عرضه، واعرض مساحته.", "Read a rectangle’s length, then its width. Show its area.")
             hints: [
@@ -43,7 +16,7 @@ pub fn lessons() -> Vec<Lesson> {
                 Trial { given: ["7", "1"], nums: [7.0] }, Trial { given: ["0", "4"], nums: [0.0] }
             ]
         }
-        Lesson {
+        Quest {
             key: "average", title: ("معدل ثلاث درجات", "Average of Three Grades")
             task: ("اقرأ ثلاث درجات، واعرض معدلها. قد تكون في الدرجة كسور، مثل 7.5.", "Read three grades and show their average. A grade can have a fraction, such as 7.5.")
             hints: [
@@ -56,7 +29,7 @@ pub fn lessons() -> Vec<Lesson> {
                 Trial { given: ["0", "0", "0"], nums: [0.0] }, Trial { given: ["10", "0", "0"], nums: [10.0 / 3.0] }
             ]
         }
-        Lesson {
+        Quest {
             key: "even", title: ("زوجي أم فردي", "Even or Odd")
             task: ("اقرأ عدداً صحيحاً، واعرض «زوجي» أو «فردي».", "Read a whole number and show “even” or “odd”.")
             hints: [
@@ -69,7 +42,7 @@ pub fn lessons() -> Vec<Lesson> {
                 Trial { given: ["0"], word: "زوجي|even", never: "فردي|odd" }, Trial { given: ["101"], word: "فردي|odd", never: "زوجي|even" }
             ]
         }
-        Lesson {
+        Quest {
             key: "pass", title: ("ناجح أم راسب", "Pass or Fail")
             task: ("اقرأ درجة من 100، واعرض «ناجح» إذا كانت 60 أو أكثر، وإلا فاعرض «راسب».", "Read a grade out of 100. Show “pass” for 60 or more, and “fail” otherwise.")
             hints: [
@@ -82,7 +55,7 @@ pub fn lessons() -> Vec<Lesson> {
                 Trial { given: ["59"], word: "راسب|fail", never: "ناجح|pass" }, Trial { given: ["0"], word: "راسب|fail", never: "ناجح|pass" }
             ]
         }
-        Lesson {
+        Quest {
             key: "larger", title: ("الأكبر من عددين", "Larger of Two")
             task: ("اقرأ عددين صحيحين، واعرض الأكبر منهما. إذا تساويا فاعرض أحدهما مرة واحدة.", "Read two whole numbers and show the larger. If they’re equal, show either one once.")
             hints: [
@@ -95,7 +68,7 @@ pub fn lessons() -> Vec<Lesson> {
                 Trial { given: ["-4", "-9"], nums: [-4.0] }, Trial { given: ["6", "6"], nums: [6.0] }
             ]
         }
-        Lesson {
+        Quest {
             key: "count", title: ("العدّ من 1 إلى ن", "Count from 1 to N")
             task: ("اقرأ عدداً موجباً، ثم اعرض كل الأعداد من 1 إليه بالترتيب.", "Read a positive number, then show every number from 1 up to it, in order.")
             hints: [
@@ -108,7 +81,7 @@ pub fn lessons() -> Vec<Lesson> {
                 Trial { given: ["8"], nums: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] }
             ]
         }
-        Lesson {
+        Quest {
             key: "sum", title: ("مجموع الأعداد", "Sum of Numbers")
             task: ("اقرأ عدداً، ثم اعرض مجموع الأعداد من 1 إليه. مثلاً: 4 تعطي 10. وللصفر اعرض 0.", "Read a number, then show the sum from 1 up to it. For example, 4 gives 10. For zero, show 0.")
             hints: [
@@ -121,7 +94,7 @@ pub fn lessons() -> Vec<Lesson> {
                 Trial { given: ["100"], nums: [5050.0] }, Trial { given: ["0"], nums: [0.0] }
             ]
         }
-        Lesson {
+        Quest {
             key: "factorial", title: ("المضروب", "Factorial")
             task: ("اقرأ عدداً، واعرض مضروبه: حاصل ضرب الأعداد من 1 إليه. مثلاً: 4 تعطي 24. ومضروب الصفر 1.", "Read a number and show its factorial: every number from 1 up to it, multiplied. For example, 4 gives 24. The factorial of zero is 1.")
             hints: [
@@ -134,7 +107,7 @@ pub fn lessons() -> Vec<Lesson> {
                 Trial { given: ["0"], nums: [1.0] }, Trial { given: ["10"], nums: [3628800.0] }
             ]
         }
-        Lesson {
+        Quest {
             key: "largest", title: ("أكبر عدد من خمسة", "Largest of Five")
             task: ("اقرأ خمسة أعداد صحيحة، واعرض أكبرها. قد تكون كلها سالبة.", "Read five whole numbers and show the largest. They might all be negative.")
             hints: [
@@ -147,7 +120,7 @@ pub fn lessons() -> Vec<Lesson> {
                 Trial { given: ["50", "4", "3", "2", "1"], nums: [50.0] }, Trial { given: ["1", "2", "3", "4", "10"], nums: [10.0] }
             ]
         }
-        Lesson {
+        Quest {
             key: "prime", title: ("هل العدد أولي؟", "Is It Prime?")
             task: ("اقرأ عدداً موجباً، واعرض «نعم» إذا كان أولياً، و«لا» إذا لم يكن. الأولي أكبر من 1 ولا يقبل القسمة إلا على نفسه وعلى 1.", "Read a positive number. Show “yes” if it’s prime and “no” if it isn’t. A prime is greater than 1 and divides only by itself and 1.")
             hints: [
@@ -164,128 +137,67 @@ pub fn lessons() -> Vec<Lesson> {
     ]
 }
 
-/// The exercise a saved chart belongs to.
-pub fn lesson_of(p: Program) -> Option<u64> {
-    if !p.about.starts_with(LESSON_MARK) { return .None }
-    let key = p.about[LESSON_MARK.len()..].clone()
-    let all = lessons()
-    for i in 0..all.len() { if all[i].key == key { return .Some(i) } }
-    .None
-}
-
-pub fn Lesson.start(l: Lesson, lang: Speech) -> Program {
-    let p = Program.blank()
-    p.title = l.name(lang)
-    p.about = "$LESSON_MARK${l.key}"
-    p
-}
-
-/// Numbers standing on their own in shown text; the 1 in `x1` doesn't count.
-pub fn numbers_in(text: str) -> Vec<f64> {
-    let out: Vec<f64> = []
-    let cs: Vec<u32> = []
-    for c in plain_digits(text).chars() { let u: u32 = c; cs.push(u) }
-    let i: u64 = 0
-    while i < cs.len() {
-        let c = cs[i]
-        if letter(c) { while i < cs.len() && (letter(cs[i]) || digit(cs[i]) is .Some(_)) { i += 1 }; continue }
-        if digit(c) is .None { i += 1; continue }
-        let word = if i > 0 && cs[i - 1] == '-' && (i == 1 || digit(cs[i - 2]) is .None) { "-" } else { "" }
-        while i < cs.len() && (digit(cs[i]) is .Some(_) || (cs[i] == '.' && i + 1 < cs.len() && digit(cs[i + 1]) is .Some(_))) { word.push_scalar(cs[i]); i += 1 }
-        let x = std.num.parse_f64(word) catch { _ => continue }
-        out.push(x)
+pub fn first_steps() -> Pack {
+    Pack {
+        key: "first-steps", title: ("الخطوات الأولى", "First Steps"), goal: ("ترسم مخططاً يقرأ قيماً ويحسب ويقرر ويكرر.", "Draw charts that read values, calculate, decide and repeat.")
+        quests: lessons()
     }
-    out
 }
 
-/// Spelling differences a learner shouldn't lose marks for.
-priv fn plain_word(s: str) -> str {
-    let out = ""
-    for c in std.text.ascii_lower_str(s).chars() {
-        let u: u32 = c
-        if u >= 0x64B && u <= 0x652 { continue }
-        if u == 0x623 || u == 0x625 || u == 0x622 { out.push_scalar(0x627) }
-        else if u == 0x649 { out.push_scalar(0x64A) }
-        else if u == 0x629 { out.push_scalar(0x647) }
-        else { out.push_char(c) }
-    }
-    out
+/// The second set, in the app's own file format. A test makes sure it reads.
+pub fn read_and_fix() -> Pack {
+    let none = Pack { key: "read-and-fix", title: ("", "") }
+    pack_from(read_json(READ_AND_FIX) catch { _ => return none }) catch { _ => none }
 }
 
-/// Whether any of the `|`-separated words appears whole.
-priv fn has_word(text: str, any: str) -> bool {
-    let wanted: Vec<str> = [plain_word(w) for w in any.split("|")]
-    let word = ""
-    for c in "${plain_word(text)} ".chars() {
-        let u: u32 = c
-        if letter(u) { word.push_char(c); continue }
-        for w in wanted { if w == word { return true } }
-        word = ""
-    }
-    false
-}
-
-priv fn near(a: f64, b: f64) -> bool { (a - b).abs() <= 0.006 }
-
-priv fn Trial.passes(t: Trial, text: str) -> bool {
-    if !t.word.is_empty() { return has_word(text, t.word) && !has_word(text, t.never) }
-    let got = numbers_in(text)
-    if got.len() < t.nums.len() { return false }
-    let extra = got.len() - t.nums.len()
-    for i in 0..t.nums.len() { if !near(got[extra + i], t.nums[i]) { return false } }
-    // Repeating what was typed in, as in "5 × 3 = 15", is fine. Any other number isn't part of the answer.
-    for i in 0..extra {
-        let known = false
-        for g in t.given { let x = std.num.parse_f64(g) catch { _ => std.f64.NAN }; if near(x, got[i]) { known = true } }
-        if !known { return false }
-    }
-    true
-}
-
-priv fn Trial.wanted(t: Trial, lang: Speech) -> str {
-    if !t.word.is_empty() { let both = t.word.split("|"); return if lang == .Arabic { both[0].clone() } else { both[1].clone() } }
-    let parts: Vec<str> = []
-    for x in t.nums {
-        let s = ""
-        if x.trunc() == x { s = real_text(x) } else { s.push_f64(x, 2) }
-        parts.push(s)
-    }
-    std.text.join(parts, " ")
-}
-
-/// Runs the chart on every trial, as if someone typed the answers.
-pub fn grade(code: Code, l: Lesson, lang: Speech) -> Vec<Verdict> {
-    let ar = lang == .Arabic
-    let out: Vec<Verdict> = []
-    for t in l.trials {
-        let vm = Vm.start(code, 7)
-        let next: u64 = 0
-        let why = ""
-        let left = TRIAL_STEPS
-        while why.is_empty() {
-            if left == 0 { why = if ar { "لم ينته التنفيذ. تأكد أن شرط الحلقة يصير خطأ في النهاية." } else { "The run never ended. Make sure the loop’s condition turns false at some point." }; break }
-            vm.run(code, 1000)
-            left -= 1000
-            match vm.status {
-                .Done => break
-                .Failed(p) => why = p.show(lang)
-                .Waiting(_) => {
-                    if next >= t.given.len() { why = if ar { "المخطط يطلب قيماً أكثر من المطلوب." } else { "The chart asks for more values than the task gives." }; break }
-                    vm.answer(code, t.given[next]) catch { p => why = p.show(lang) }
-                    next += 1
-                }
-                _ => {}
-            }
-        }
-        let text = ""
-        for line in vm.lines {
-            if line.mine { text = ""; continue }
-            text.push(line.text)
-            text.push(" ")
-        }
-        if why.is_empty() && next < t.given.len() { why = if ar { "المخطط لم يقرأ كل القيم المعطاة." } else { "The chart didn’t read every value the task gives." } }
-        let ok = why.is_empty() && t.passes(text)
-        out.push(Verdict { ok, given: std.text.join(t.given, if ar { "، " } else { ", " }), want: t.wanted(lang), got: text.trim(), why })
-    }
-    out
-}
+const READ_AND_FIX: str = r#"{
+"masar": 1, "kind": "pack", "key": "read-and-fix", "level": 2, "after": ["first-steps"],
+"title": {"ar": "اقرأ المخطط وأصلحه", "en": "Read It, Fix It"},
+"goal": {"ar": "تتبّع ما يفعله مخطط كتبه غيرك، وتجد الخطأ فيه.", "en": "Follow a chart someone else made, and find what’s wrong in it."},
+"questions": [
+{"key": "trace-swap", "type": "predict", "topic": "variables",
+ "title": {"ar": "أين ذهبت القيمة؟", "en": "Where Did the Value Go?"},
+ "task": {"ar": "تتبّع المخطط بدون تشغيله. ماذا سيعرض؟", "en": "Follow the chart without running it. What will it show?"},
+ "hints": [{"ar": "بعد أول إسناد، ما قيمة a؟ وهل بقيت قيمتها القديمة في مكان؟", "en": "After the first Assign, what’s in a? Is its old value kept anywhere?"}],
+ "explanation": {"ar": "الإسناد يمحو القيمة القديمة. لتبديل متغيرين تحتاج متغيراً ثالثاً يحفظ إحداهما.", "en": "Assigning wipes the old value. To swap two variables you need a third to hold one of them."},
+ "tests": [{"input": []}],
+ "answer": [{"declare": "a, b", "type": "integer"}, {"set": "a", "to": "3"}, {"set": "b", "to": "8"}, {"set": "a", "to": "b"}, {"set": "b", "to": "a"}, {"output": "a & \" \" & b"}]},
+{"key": "trace-loop", "type": "predict", "topic": "loops",
+ "title": {"ar": "كم يصير المجموع؟", "en": "What’s the Total?"},
+ "task": {"ar": "تتبّع الحلقة خطوة خطوة. ماذا سيعرض المخطط؟", "en": "Follow the loop one turn at a time. What will the chart show?"},
+ "hints": [{"ar": "اكتب جدولاً: قيمة i وقيمة s بعد كل دورة.", "en": "Make a table: i and s after every turn."}],
+ "explanation": {"ar": "في كل دورة يُضاف العدّاد إلى المجموع: 2 ثم 4 ثم 6.", "en": "Each turn adds the counter to the total: 2, then 4, then 6."},
+ "tests": [{"input": ["6"]}],
+ "answer": [{"declare": "n, i, s", "type": "integer"}, {"input": "n"}, {"set": "s", "to": "0"}, {"for": "i", "from": "2", "to": "n", "step": "2", "do": [{"set": "s", "to": "s + i"}]}, {"output": "s"}]},
+{"key": "order-discount", "type": "order", "topic": "sequence",
+ "title": {"ar": "رتّب الفاتورة", "en": "Sort Out the Bill"},
+ "task": {"ar": "المخطط يقرأ سعراً، ويخصم منه الربع، ويعرض الباقي. أشكاله صحيحة لكن ترتيبها ملخبط. اسحبها لترتيبها.", "en": "This chart reads a price, takes a quarter off and shows what’s left. The shapes are right but jumbled. Drag them into order."},
+ "hints": [{"ar": "لا يمكن استخدام متغير قبل تعريفه، ولا الحساب به قبل قراءته.", "en": "A variable can’t be used before it’s declared, or calculated with before it’s read."}],
+ "explanation": {"ar": "التعريف ثم القراءة ثم الحساب ثم العرض: هذا ترتيب أغلب البرامج الصغيرة.", "en": "Declare, read, calculate, show: most small programs go in this order."},
+ "tests": [{"input": ["100"], "numbers": [75]}, {"input": ["40"], "numbers": [30]}, {"input": ["0"], "numbers": [0]}],
+ "answer": [{"declare": "price, off", "type": "real"}, {"input": "price"}, {"set": "off", "to": "price * 0.25"}, {"set": "price", "to": "price - off"}, {"output": "price"}]},
+{"key": "fix-limit", "type": "fix", "topic": "conditions",
+ "title": {"ar": "الطول المسموح", "en": "Tall Enough"},
+ "task": {"ar": "اللعبة مسموحة لمن طوله 120 أو أكثر. المخطط يقرأ الطول ويعرض «مسموح» أو «ممنوع»، لكنه يخطئ في حالة واحدة. أصلحه.", "en": "A ride is open to anyone 120 or taller. The chart reads a height and shows “yes” or “no”, but it gets one case wrong. Fix it."},
+ "hints": [{"ar": "جرّبه بثلاث قيم: 119 و120 و121.", "en": "Try it with three values: 119, 120 and 121."}, {"ar": "من طوله 120 بالضبط، في أي طريق يذهب؟", "en": "Which way does someone exactly 120 go?"}],
+ "explanation": {"ar": "أغلب أخطاء الشروط تكون عند الحد نفسه، فجرّبه دائماً.", "en": "Most mistakes in conditions sit exactly on the limit, so always test it."},
+ "tests": [{"input": ["150"], "word": "مسموح|yes", "not": "ممنوع|no"}, {"input": ["120"], "word": "مسموح|yes", "not": "ممنوع|no"}, {"input": ["119"], "word": "ممنوع|no", "not": "مسموح|yes"}],
+ "start": [{"declare": "h", "type": "integer"}, {"input": "h"}, {"if": "h > 120", "then": [{"output": "\"مسموح / yes\""}], "else": [{"output": "\"ممنوع / no\""}]}],
+ "answer": [{"declare": "h", "type": "integer"}, {"input": "h"}, {"if": "h >= 120", "then": [{"output": "\"مسموح / yes\""}], "else": [{"output": "\"ممنوع / no\""}]}]},
+{"key": "complete-countdown", "type": "complete", "topic": "loops",
+ "title": {"ar": "العد التنازلي", "en": "Countdown"},
+ "task": {"ar": "المخطط يقرأ عدداً ويعرض الأعداد منه نزولاً إلى 1. أكمل الخانتين الفارغتين.", "en": "The chart reads a number and shows every number from it down to 1. Fill in the two blanks."},
+ "hints": [{"ar": "متى يجب أن تستمر الحلقة؟", "en": "When should the loop keep going?"}, {"ar": "إذا لم ينقص n داخل الحلقة فلن تنتهي أبداً.", "en": "If n never gets smaller inside the loop, it never ends."}],
+ "explanation": {"ar": "كل حلقة «طالما» تحتاج شيئاً يتغير داخلها حتى يصير شرطها خطأ.", "en": "Every While loop needs something inside it to change, so its condition turns false."},
+ "tests": [{"input": ["4"], "numbers": [4, 3, 2, 1]}, {"input": ["1"], "numbers": [1]}, {"input": ["6"], "numbers": [6, 5, 4, 3, 2, 1]}],
+ "start": [{"declare": "n", "type": "integer"}, {"input": "n"}, {"while": "", "do": [{"output": "n"}, {"set": "n", "to": ""}]}],
+ "answer": [{"declare": "n", "type": "integer"}, {"input": "n"}, {"while": "n > 0", "do": [{"output": "n"}, {"set": "n", "to": "n - 1"}]}]},
+{"key": "fix-product", "type": "fix", "topic": "loops",
+ "title": {"ar": "دائماً صفر", "en": "Always Zero"},
+ "task": {"ar": "المخطط يقرأ ثلاثة أعداد ويعرض حاصل ضربها، لكنه يعرض 0 دائماً. أصلحه.", "en": "The chart reads three numbers and shows them multiplied together, but it always shows 0. Fix it."},
+ "hints": [{"ar": "شغّله خطوة خطوة وراقب p من البداية.", "en": "Step through it and watch p from the start."}],
+ "explanation": {"ar": "المجموع يبدأ من 0، أما حاصل الضرب فيبدأ من 1.", "en": "A total starts at 0, but a product starts at 1."},
+ "tests": [{"input": ["2", "3", "4"], "numbers": [24]}, {"input": ["1", "1", "1"], "numbers": [1]}, {"input": ["5", "0", "7"], "numbers": [0]}, {"input": ["-2", "3", "1"], "numbers": [-6]}],
+ "start": [{"declare": "x, i, p", "type": "integer"}, {"set": "p", "to": "0"}, {"for": "i", "from": "1", "to": "3", "do": [{"input": "x"}, {"set": "p", "to": "p * x"}]}, {"output": "p"}],
+ "answer": [{"declare": "x, i, p", "type": "integer"}, {"set": "p", "to": "1"}, {"for": "i", "from": "1", "to": "3", "do": [{"input": "x"}, {"set": "p", "to": "p * x"}]}, {"output": "p"}]}
+]}"#

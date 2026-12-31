@@ -1,0 +1,434 @@
+/// The browser's way in: the page sends one JSON message, and gets back everything it should draw.
+/// All decisions stay here; the page only draws rows and passes on presses.
+namespace masar
+
+pub struct Desk {
+    app: App
+    /// What each button and field on the page stands for, by its number.
+    acts: Vec<Msg> = []
+    slots: Vec<Part> = []
+    reply: str = ""
+    /// Edits the page has already kept a copy of.
+    kept: u64 = 0
+}
+
+pub fn Desk.new() -> Desk { Desk { app: App.new() } }
+
+@export("masar_open")
+pub fn masar_open() -> u64 {
+    match std.hot.try_box_new(Desk.new()) { .Ok(h) => h, .Err(_) => 0 }
+}
+
+/// Answers the length of the reply, which `masar_read` then copies.
+@export("masar_send")
+pub fn masar_send(h: u64, text: [u8]) -> u64 {
+    let n = std.hot.try_with_box_mut<Desk, u64>(h) { mut d =>
+        let line = std.text.from_utf8_slice(text) catch { _ => "" }
+        d.reply = d.answer(line)
+        d.reply.len()
+    }
+    n ?? 0
+}
+
+@export("masar_read")
+pub fn masar_read(h: u64, mut out: [u8]) {
+    let _ = std.hot.try_with_box_mut<Desk, bool>(h) { mut d =>
+        for i in 0..std.num.min(out.len, d.reply.len()) { out[i] = d.reply.byte(i) }
+        true
+    }
+}
+
+priv fn jf(x: f32) -> J { .Num("${(x * 10.0).round() / 10.0}") }
+priv fn jb(b: bool) -> J { .Bool(b) }
+priv fn jl(list: Vec<str>) -> J { .List([jt(s) for s in list]) }
+
+priv fn Desk.act(mut d: Desk, m: Msg) -> J {
+    d.acts.push(m.clone())
+    jn(d.acts.len() - 1)
+}
+
+/// Carries out one message and says what the page should show.
+pub fn Desk.answer(mut d: Desk, line: str) -> str {
+    let j = read_json(line) catch { _ => J.Null }
+    let cmds = ui.Cmds.new<Msg>()
+    if j.count("now") > 0 { d.app.clock(j.count("now"), mut cmds) }
+    let focus = ""
+    let msg: Option<Msg> = .None
+    match j.text("do") {
+        "act" => if j.count("i") < d.acts.len() { msg = .Some(d.acts[j.count("i")].clone()) }
+        "type" => if j.count("i") < d.slots.len() { msg = .Some(.Edit { slot: d.slots[j.count("i")], text: j.text("text") }) }
+        "answer" => { update(mut d.app, .Typed(j.text("text")), mut cmds); if j.yes("send") { msg = .Some(.Answer) } }
+        "name" => msg = d.app.command(j.text("name"))
+        "key" => msg = d.app.key_press(j.text("key"), j.yes("shift"), j.yes("alt"), j.yes("cmd"))
+        "carry" => msg = .Some(.Carry { id: j.count("id"), x: j.count("x").to_f32(), y: j.count("y").to_f32() })
+        "drop" => msg = .Some(.Drop)
+        "letgo" => msg = .Some(.LetGo)
+        "extend" => msg = .Some(.Extend(j.count("id")))
+        "reach" => msg = .Some(.Reach(j.count("id")))
+        "tick" => if d.app.playing { msg = .Some(.Tick) }
+        "dismiss" => msg = .Some(.Dismiss)
+        "away" => msg = .Some(.Away(j.yes("on")))
+        "paste" => msg = .Some(.Pasted(j.text("text")))
+        "file" => d.app.take_page_file(j.text("name"), j.text("text"))
+        "restore" => d.restore(j)
+        _ => {}
+    }
+    let out: Vec<(str, J)> = []
+    if msg is .Some(m) {
+        match m { .Add(k) => if k != .Break { focus = "field" }, .AddFunc | .Enter => focus = "field", .Run | .Step | .Tick | .Answer => focus = "answer", _ => {} }
+        update(mut d.app, m.clone(), mut cmds)
+    }
+    d.serve(mut out, mut cmds)
+    if focus == "answer" && !d.app.waiting() { focus = "" }
+    if d.app.ring is .Some(_) || d.app.sheet != .None { focus = "" }
+    if !focus.is_empty() { out.push(("focus", jt(focus))) }
+    let parcels: Vec<J> = []
+    for p in std.mem.replace(mut d.app.outbox, []) {
+        parcels.push(.Map([("to", jt(match p.to { .Set => "set", .Result => "result", .Progress => "progress", .Drop => "drop" })), ("name", jt(p.name)), ("text", jt(p.text))]))
+    }
+    if !parcels.is_empty() { out.push(("keep", .List(parcels))) }
+    // A copy of unsaved work, so closing the page loses nothing.
+    if d.app.edits != d.kept || !d.app.dirty { d.kept = d.app.edits; out.push(("draft", jt(if d.app.dirty { chart_file(d.app.program) } else { "" }))) }
+    d.view(mut out)
+    let all: J = .Map(out)
+    all.show()
+}
+
+/// A file chosen on the page, or dropped onto it.
+priv fn App.take_page_file(mut a: App, name: str, text: str) {
+    if name.ends_with(".fprg") {
+        let p = load(std.bytes.of_str(text)) catch { e => { a.notice = e.message(a.lang); return } }
+        a.open(p, "")
+    } else { a.take_file(text, "") }
+}
+
+/// Puts back what the page kept from last time.
+priv fn Desk.restore(mut d: Desk, j: J) {
+    d.app.lang = if j.text("lang") == "ar" { .Arabic } else { .English }
+    d.app.dark = j.yes("dark")
+    d.app.who = j.text("who")
+    d.app.solved = j.texts("solved")
+    for text in j.texts("sets") {
+        let doc = doc_from(text) catch { _ => continue }
+        if doc is .Packs { list, .. } { for p in list { if !built_in(p.key) { d.app.library.push(p.clone()) } } }
+    }
+    d.app.history = progress_from(j.text("progress"))
+    if !j.text("draft").is_empty() {
+        let doc = doc_from(j.text("draft")) catch { _ => return }
+        if doc is .Chart(p) {
+            d.app.open(p.clone(), "")
+            d.app.dirty = true
+            d.app.edits += 1
+            d.app.notice = d.app.say("استرجعنا مخططك الذي لم يُحفظ.", "Your unsaved flowchart is back.")
+        }
+    }
+}
+
+priv fn App.file_name(a: App) -> str {
+    let title = a.program.title.trim()
+    if title.is_empty() { a.say("مخطط", "Flowchart") } else { title.replace("/", "-") }
+}
+
+/// The parts of an action that need the browser itself.
+priv fn Desk.serve(mut d: Desk, mut out: Vec<(str, J)>, mut cmds: ui.Cmds<Msg>) {
+    // Saving before leaving leads to one more step; nothing goes further than that.
+    for _ in 0..3 {
+        match std.mem.replace(mut d.app.want, .Nothing) {
+            .Open | .Recent(_) => { out.push(("open", jb(true))); return }
+            .Read => { out.push(("read", jb(true))); return }
+            .Words => { out.push(("copy", jt(d.app.words))); return }
+            .Copy => { out.push(("copy", jt(generate(d.app.program, d.app.code, d.app.target, d.app.lang)))); return }
+            .Give => { if std.mem.replace(mut d.app.gift, .None) is .Some(g) { out.push(("file", .Map([("name", jt("${g.0.replace("/", "-")}.masar")), ("text", jt(g.1))]))) }; return }
+            .Save => { d.save_chart(mut out, false); return }
+            .SaveAs => { d.save_chart(mut out, true); return }
+            .SaveThen(then) => { d.save_chart(mut out, false); update(mut d.app, .Go(then), mut cmds) }
+            .Picture => { out.push(("picture", .Map([("name", jt(d.app.file_name())), ("svg", jt(picture(d.app.program.funcs[d.app.func], if d.app.func == 0 { d.app.program.title.trim() } else { "" }, d.app.lang)))]))); return }
+            .Pages | .Print => {
+                out.push(("print", .List([jt(picture(d.app.program.funcs[i], if i == 0 { d.app.program.title } else { "" }, d.app.lang)) for i in 0..d.app.program.funcs.len()])))
+                return
+            }
+            .Visit(p) => { out.push(("visit", jt(match p { .Home => "https://github.com/jabaliov/masar", .Issues => "https://github.com/jabaliov/masar/issues", .Releases => "https://github.com/jabaliov/masar/releases/latest", .Flowgorithm => "http://www.flowgorithm.org", .Blood => "https://blood-lang.org", .Maker => "https://github.com/jabaliov" }))); return }
+            _ => return
+        }
+    }
+}
+
+priv fn Desk.save_chart(mut d: Desk, mut out: Vec<(str, J)>, own: bool) {
+    let name = d.app.file_name()
+    let text = if own { chart_file(d.app.program) } else { std.text.from_utf8(save(d.app.program)) catch { _ => "" } }
+    out.push(("file", .Map([("name", jt("$name${if own { ".masar" } else { ".fprg" }}")), ("text", jt(text))])))
+    d.app.dirty = false
+}
+
+/// What a key does while no field is being typed in.
+pub fn App.key_press(a: App, key: str, shift: bool, alt: bool, cmd: bool) -> Option<Msg> {
+    if a.ring is .Some(_) {
+        return match key {
+            "ArrowRight" | "ArrowDown" => .Some(.Spin(1)), "ArrowLeft" | "ArrowUp" => .Some(.Spin(-1)), "Tab" => .Some(.Spin(if shift { -1 } else { 1 }))
+            "Enter" | " " => .Some(.Enter), "Escape" => .Some(.Escape)
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => .Some(.Add(ring_kinds()[(key.byte(0) - 0x31).to_u64()]))
+            _ => if cmd && key == "v" { .Some(.Paste) } else { .None }
+        }
+    }
+    if a.sheet != .None || a.asking is .Some(_) { return if key == "Escape" { .Some(.Escape) } else { .None } }
+    if cmd {
+        return match key {
+            "z" => .Some(if shift { .Redo } else { .Undo }), "y" => .Some(.Redo), "c" => .Some(.CopyShapes), "x" => .Some(.CutShapes), "v" => .Some(.Paste)
+            "a" => .Some(.SelectAll), "d" => .Some(.Duplicate), "s" => .Some(.Save), "Enter" => .Some(.RingHere), "/" => .Some(.Open(.Keys)), _ => .None
+        }
+    }
+    match key {
+        "ArrowUp" => .Some(if alt { .Move(false) } else if shift { .Grow(false) } else { .Walk(.Up) })
+        "ArrowDown" => .Some(if alt { .Move(true) } else if shift { .Grow(true) } else { .Walk(.Down) })
+        "ArrowLeft" => .Some(.Walk(.Left)), "ArrowRight" => .Some(.Walk(.Right))
+        "Enter" | " " => .Some(.Enter), "+" | "=" => .Some(.RingHere), "Backspace" => .Some(.Wipe(false)), "Delete" => .Some(.Wipe(true)), "Escape" => .Some(.Escape)
+        _ => .None
+    }
+}
+
+// What the page draws.
+
+priv fn weight_word(w: Weight) -> str { match w { .Main => "main", .Plain => "plain", .Quiet => "quiet", .Danger => "danger" } }
+
+priv fn Desk.press(mut d: Desk, p: Press) -> J { .Map([("label", jt(p.label)), ("weight", jt(weight_word(p.weight))), ("act", d.act(p.msg))]) }
+
+priv fn Desk.field(mut d: Desk, b: Blank) -> J {
+    d.slots.push(b.slot)
+    .Map([("k", jt("field")), ("key", jt("${b.slot}")), ("slot", jn(d.slots.len() - 1)), ("label", jt(b.label)), ("hint", jt(b.hint)), ("value", jt(d.app.typed_in(b))), ("code", jb(b.code)), ("bad", jb(b.bad))])
+}
+
+priv fn Desk.presses(mut d: Desk, k: str, list: Vec<Press>) -> J {
+    let out: Vec<J> = []
+    for p in list { out.push(d.press(p)) }
+    .Map([("k", jt(k)), ("list", .List(out))])
+}
+
+priv fn Desk.kinds(mut d: Desk) -> J {
+    let out: Vec<J> = []
+    let lang = d.app.lang
+    for k in KINDS { out.push(.Map([("kind", jt(k.word())), ("label", jt(k.label(lang))), ("help", jt(k.help(lang))), ("act", d.act(.Add(k)))])) }
+    .List(out)
+}
+
+priv fn Desk.piece(mut d: Desk, p: Piece) -> J {
+    match p {
+        .Head { text, side, hot } => .Map([("k", jt("head")), ("text", jt(text)), ("side", jt(side)), ("hot", jb(hot))])
+        .Text(t) => .Map([("k", jt("text")), ("text", jt(t))])
+        .Soft(t) => .Map([("k", jt("soft")), ("text", jt(t))])
+        .Tip(t) => .Map([("k", jt("tip")), ("text", jt(t))])
+        .Bad(t) => .Map([("k", jt("bad")), ("text", jt(t))])
+        .Good(t) => .Map([("k", jt("good")), ("text", jt(t))])
+        .Title(t) => .Map([("k", jt("title")), ("text", jt(t))])
+        .Line => .Map([("k", jt("line"))])
+        .Field(b) => d.field(b)
+        .Pair { a: x, b: y, msg } => {
+            let m: Vec<(str, J)> = [("k", jt("pair")), ("a", d.field(x)), ("b", d.field(y))]
+            if msg != .Dismiss { m.push(("act", d.act(msg))) }
+            .Map(m)
+        }
+        .Buttons(list) => d.presses("buttons", list)
+        .Half(list) => d.presses("half", list)
+        .Wide(one) => .Map([("k", jt("wide")), ("press", d.press(one))])
+        .Switch { label, on, msg } => .Map([("k", jt("switch")), ("label", jt(label)), ("on", jb(on)), ("act", d.act(msg))])
+        .Pick { label, names, on, msgs } => {
+            let acts: Vec<J> = []
+            for m in msgs { acts.push(d.act(m)) }
+            .Map([("k", jt("pick")), ("label", jt(label)), ("names", jl(names)), ("on", jn(on)), ("acts", .List(acts))])
+        }
+        .Card { title, text, done, msg } => .Map([("k", jt("card")), ("title", jt(title)), ("text", jt(text)), ("done", jb(done)), ("act", d.act(msg))])
+        .Shape(k) => .Map([("k", jt("shape")), ("kind", jt(k.word())), ("text", jt(k.label(d.app.lang)))])
+        .Palette => .Map([("k", jt("palette")), ("list", d.kinds())])
+        .Code { label, lines, ltr } => .Map([("k", jt("code")), ("label", jt(label)), ("lines", jl(lines)), ("ltr", jb(ltr))])
+    }
+}
+
+priv fn Desk.pieces(mut d: Desk, list: Vec<Piece>) -> J {
+    let out: Vec<J> = []
+    for p in list { out.push(d.piece(p)) }
+    .List(out)
+}
+
+/// Joined choices with one selected.
+priv fn Desk.picks(mut d: Desk, names: Vec<str>, on: u64, msgs: Vec<Msg>) -> J { d.piece(.Pick { label: "", names: names.clone(), on, msgs: msgs.clone() }) }
+
+priv fn Desk.view(mut d: Desk, mut out: Vec<(str, J)>) {
+    d.acts.clear()
+    d.slots.clear()
+    let a = d.app.clone()
+    out.push(("lang", jt(if a.lang == .Arabic { "ar" } else { "en" })))
+    out.push(("dark", jb(a.dark)))
+    out.push(("who", jt(a.who)))
+    out.push(("solved", jl(a.solved)))
+    out.push(("title", jt(a.program.title)))
+    out.push(("notice", jt(a.notice)))
+    out.push(("stay", jb(a.dirty || a.examining())))
+    out.push(("clock", jb(a.work() is .Some(_))))
+    out.push(("play", if a.playing && !a.waiting() { jn(a.pace.delay()) } else { .Null }))
+    out.push(("home", jt(a.say("مسار", "Masar"))))
+    out.push(("words", .Map([("zoomIn", jt(a.say("تكبير", "Zoom In"))), ("zoomOut", jt(a.say("تصغير", "Zoom Out"))), ("clear", jt(a.say("مسح", "Clear"))), ("close", jt(a.say("إغلاق", "Close"))), ("add", jt(a.say("إضافة شكل هنا", "Add a shape here"))), ("remove", jt(a.say("حذف", "Remove"))), ("solved", jt(a.say("محلول", "solved"))), ("fill", jt(a.say("اضغط للتعبئة", "Click to fill in"))), ("chart", jt(a.say("المخطط", "Flowchart"))), ("copied", jt(a.say("تعذر النسخ. انسخ النص من هنا:", "Couldn’t copy. Copy the text from here:"))), ("paste", jt(a.say("الصق النص هنا", "Paste the text here"))), ("done", jt(a.say("تم", "Done")))])))
+    let groups: Vec<J> = []
+    let all = a.tools()
+    for g in 0..all.len {
+        let list: Vec<J> = []
+        for t in all[g] { list.push(.Map([("key", jt(t.key)), ("symbol", jt(t.symbol)), ("label", jt(t.label)), ("on", jb(t.on)), ("tint", jt(match t.tint { .Usual => "", .Green => "green", .Red => "red", .Accent => "accent" })), ("act", d.act(t.msg))])) }
+        groups.push(.List(list))
+    }
+    out.push(("tools", .List(groups)))
+    let tabs: Vec<J> = []
+    for i in 0..a.program.funcs.len() {
+        tabs.push(.Map([("name", jt(if i == 0 { a.say("الرئيسية", "Main") } else { a.program.funcs[i].name })), ("on", jb(i == a.func)), ("bad", jb(a.code.issues.any { x => x.func == i })), ("act", d.act(.ShowFunc(i)))]))
+    }
+    out.push(("tabs", .List(tabs)))
+    out.push(("add", .Map([("label", jt(a.say("+ دالة", "+ Function"))), ("act", d.act(.AddFunc))])))
+    out.push(("zoom", jf(a.zoom)))
+    out.push(("zoomActs", .List([d.act(.Zoom(-0.1)), d.act(.Zoom(0.1))])))
+    out.push(("side", d.pieces(a.side_rows())))
+    out.push(("editing", jb(a.sel is .Shape(_))))
+    if a.work() is .Some(_) { out.push(("player", d.pieces(a.player()))) }
+    out.push(("story", jt(a.story())))
+    out.push(("chart", d.chart(a)))
+    out.push(("results", d.results(a)))
+    if a.page_sheet() is .Some(f) {
+        out.push(("sheet", .Map([("wide", jf(f.wide)), ("foot", jn(f.foot)), ("rows", d.pieces(f.rows)), ("close", d.act(.Cancel))])))
+    }
+    if a.ring is .Some(_) {
+        let m: Vec<(str, J)> = [("kinds", d.kinds()), ("spin", jn(a.spin)), ("close", d.act(.Cancel)), ("press", jt(a.say("أو اضغط", "Or press")))]
+        if !a.clip.is_empty() { m.push(("paste", d.press(Press { label: a.say("لصق المنسوخ", "Paste"), msg: .Paste }))) }
+        out.push(("ring", .Map(m)))
+    }
+}
+
+priv fn Desk.chart(mut d: Desk, a: App) -> J {
+    let c = chart_of(a.program.funcs[a.func], a.lang)
+    let now = if a.vm is .Some(_) { a.current() } else { 0 }
+    let picked = a.picked()
+    let spots: Vec<J> = []
+    for s in c.spots {
+        spots.push(.Map([
+            ("id", jn(s.id)), ("kind", jt(if s.cap { "cap" } else { s.kind.word() })), ("x", jf(s.x)), ("y", jf(s.y)), ("w", jf(s.w)), ("h", jf(s.h)), ("caption", jt(s.caption)), ("text", jt(s.text))
+            ("on", jb(if s.cap { a.sel == .Function && s.y < 40.0 } else { picked.contains(s.id) })), ("now", jb(!s.cap && now != 0 && now == s.id)), ("bad", jb(!s.cap && a.issue_at(s.id) is .Some(_)))
+            ("act", d.act(if s.cap { .Pick(.Function) } else { .Pick(.Shape(s.id)) })), ("lifted", jb(if a.carry is .Some(k) { !s.cap && (k.id == s.id || (picked.contains(k.id) && picked.contains(s.id))) } else { false }))
+        ]))
+    }
+    let wires: Vec<J> = [.List([jf(w.x1), jf(w.y1), jf(w.x2), jf(w.y2), jn(if w.arrow { 1 } else { 0 })]) for w in c.wires]
+    let plus: Vec<J> = []
+    for p in c.plus {
+        let on = if a.carry is .Some(k) { k.to == .Some(p.gap) } else { a.sel == .Place(p.gap) }
+        plus.push(.Map([("x", jf(p.x)), ("y", jf(p.y)), ("on", jb(on)), ("ring", jb(a.ring == .Some(p.gap))), ("act", d.act(.Ring(p.gap)))]))
+    }
+    let tags: Vec<J> = [.Map([("x", jf(t.x)), ("y", jf(t.y)), ("text", jt(t.text))]) for t in c.tags]
+    .Map([("w", jf(c.w)), ("h", jf(c.h)), ("spots", .List(spots)), ("wires", .List(wires)), ("plus", .List(plus)), ("tags", .List(tags)), ("back", d.act(.Pick(.Function)))])
+}
+
+priv fn Desk.results(mut d: Desk, a: App) -> J {
+    let m: Vec<(str, J)> = [("tabs", d.picks(a.panel_names(), match a.panel { .Console => 0, .Values => 1, .Trace => 2, .Source => 3 }, [Msg.Show(p) for p in PANELS]))]
+    if a.panel == .Console { m.push(("speed", jt(a.say("السرعة", "Speed")))); m.push(("pace", d.picks(a.pace_names(), match a.pace { .Slow => 0, .Medium => 1, .Fast => 2, .Instant => 3 }, [Msg.Speed(p) for p in PACES]))) }
+    if a.panel == .Source {
+        let on: u64 = 0
+        for i in 0..TARGETS.len() { if TARGETS[i] == a.target { on = i } }
+        m.push(("langs", d.picks([t.label(a.lang) for t in TARGETS], on, [Msg.Language(t) for t in TARGETS])))
+        m.push(("copy", d.press(Press { label: a.say("نسخ", "Copy"), weight: .Main, msg: .Copy })))
+    }
+    if a.nothing_yet() is .Some(n) { m.push(("blank", jl([n.0, n.1, n.2]))); return .Map(m) }
+    match a.panel {
+        .Console => if a.vm is .Some(vm) {
+            let from = if vm.lines.len() > 200 { vm.lines.len() - 200 } else { 0 }
+            m.push(("lines", .List([.Map([("text", jt(vm.lines[i].text)), ("mine", jb(vm.lines[i].mine))]) for i in from..vm.lines.len()])))
+            m.push(("end", jt(a.ending())))
+            if vm.status is .Failed(p) { m.push(("bad", jt(p.show(a.lang)))) }
+            if vm.status is .Waiting(ty) { m.push(("ask", .Map([("hint", jt(ty.label(a.lang))), ("value", jt(a.answer)), ("send", jt(a.say("إرسال", "Send"))), ("bad", jt(if a.refused is .Some(p) { p.show(a.lang) } else { "" }))]))) }
+        }
+        .Values => if a.vm is .Some(vm) {
+            let frames: Vec<J> = []
+            for k in 0..std.num.min(vm.frames.len(), 12) {
+                let f = vm.frames.len() - 1 - k
+                let unit = a.code.units[vm.frames[f].unit].clone()
+                let before = previous(a, f)
+                let vars: Vec<J> = []
+                for s in 0..unit.slots.len() {
+                    let x = vm.frames[f].vars[s].clone()
+                    let one: Vec<(str, J)> = [("name", jt(unit.slots[s].name)), ("type", jt(unit.slots[s].ty.base.label(a.lang))), ("hot", jb(before.len() > s && before[s] != x.text()))]
+                    if x is .Arr(h) { one.push(("items", .List([jt(if vm.heap[h].items[i] is .Unset { "—" } else { short(vm.heap[h].items[i].text()) }) for i in 0..std.num.min(vm.heap[h].items.len(), 60)]))) }
+                    else { one.push(("unset", jb(x is .Unset))); one.push(("value", jt(if x is .Unset { a.say("بلا قيمة", "No value") } else { short(x.text()) }))) }
+                    vars.push(.Map(one))
+                }
+                frames.push(.Map([("name", jt(if vm.frames[f].unit == 0 { a.say("الرئيسية", "Main") } else { unit.name })), ("vars", .List(vars))]))
+            }
+            m.push(("frames", .List(frames)))
+        }
+        .Trace => {
+            let slots = a.code.units[a.func].slots.clone()
+            m.push(("cols", jl([short(s.name) for s in slots])))
+            m.push(("step", jt(a.say("الخطوة", "Step"))))
+            let mine = a.traced()
+            let rows: Vec<J> = []
+            for r in (if mine.len() > TRACE_SHOWN { mine.len() - TRACE_SHOWN } else { 0 })..mine.len() {
+                let row = a.rows[mine[r]].clone()
+                rows.push(.Map([("step", jn(row.step)), ("cells", jl(row.cells)), ("hot", .List([jb(h) for h in row.hot])), ("on", jb(a.sel == .Shape(row.id))), ("act", d.act(.Reach(row.id)))]))
+            }
+            m.push(("rows", .List(rows)))
+            if a.rows.len() >= ROW_LIMIT { m.push(("note", jt(a.say("يعرض الجدول بداية التشغيل فقط لأنه طويل.", "Only the start of this long run is traced.")))) }
+        }
+        .Source => {
+            let made = listing(a.program, a.code, a.target, a.lang)
+            let lit = if a.vm is .Some(vm) { vm.at } else if a.sel is .Shape(id) { id } else { 0 }
+            let lines = made.text.lines()
+            let out: Vec<J> = []
+            for i in 0..std.num.min(lines.len(), 700) {
+                let id = if i < made.marks.len() { made.marks[i] } else { 0 }
+                let one: Vec<(str, J)> = [("text", jt(lines[i])), ("on", jb(id != 0 && id == lit))]
+                if id != 0 { one.push(("act", d.act(.Reach(id)))) }
+                out.push(.Map(one))
+            }
+            m.push(("code", .List(out)))
+            m.push(("ltr", jb(a.target != .Pseudo || a.lang == .English)))
+        }
+    }
+    .Map(m)
+}
+
+priv fn go(label: str, msg: Msg, weight: Weight = .Plain) -> Piece { .Wide(Press { label: label.clone(), weight, msg: msg.clone() }) }
+
+priv fn titled(text: str) -> Piece { .Head { text: text.clone(), side: "", hot: false } }
+
+/// The sheet over the page. Exporting, the shortcuts and "about" differ from the Mac's.
+priv fn App.page_sheet(a: App) -> Option<Form> {
+    if a.asking is .Some(then) { return .Some(Form { wide: 380.0, rows: a.leaving_rows(then) }) }
+    let close = go(a.say("إغلاق", "Close"), .Cancel, .Quiet)
+    match a.sheet {
+        .None => .None
+        .Examples => .Some(Form { wide: 380.0, rows: a.example_rows() })
+        .Export => .Some(Form { wide: 380.0, rows: [
+            titled(a.say("تصدير المخطط", "Export Flowchart"))
+            .Soft(a.say("الصورة للدالة الظاهرة أمامك. والطباعة فيها صفحة لكل دالة، ومنها تحفظ PDF.", "The image shows the function on screen. Printing gives each function a page, and can save a PDF."))
+            go(a.say("صورة PNG", "PNG Image"), .Picture)
+            go(a.say("طباعة أو PDF", "Print or PDF"), .Print)
+            go(a.say("ملف ‎.fprg‎ يفتح في Flowgorithm", "Flowgorithm File (.fprg)"), .Save)
+            go(a.say("ملف مسار ‎.masar‎", "Masar File (.masar)"), .SaveAs)
+            close
+        ] })
+        .Keys => .Some(Form { wide: 460.0, rows: [
+            titled(a.say("اختصارات الكيبورد", "Keyboard Shortcuts"))
+            .Text(a.say("الأسهم: التنقل بين الأشكال وعلامات +", "Arrows: move between shapes and + signs"))
+            .Text(a.say("Enter: تعديل الشكل، أو فتح دائرة الإضافة", "Enter: edit the shape, or open the ring at a +"))
+            .Text(a.say("1 إلى 9: اختيار شكل من الدائرة", "1 to 9: choose a shape in the ring"))
+            .Text(a.say("Backspace: حذف المحدد", "Backspace: delete the selection"))
+            .Text(a.say("Shift مع السهم: تحديد عدة أشكال", "Shift and an arrow: select several shapes"))
+            .Text(a.say("Alt مع السهم: نقل المحدد", "Alt and an arrow: move the selection"))
+            .Text(a.say("Ctrl أو ⌘ مع C وX وV: نسخ، قص، لصق", "Ctrl or ⌘ with C, X and V: copy, cut, paste"))
+            .Text(a.say("Ctrl أو ⌘ مع Z: تراجع، ومع Shift إعادة", "Ctrl or ⌘ with Z: undo, and with Shift redo"))
+            .Text(a.say("Esc: الخروج من الحقل أو إلغاء التحديد", "Esc: leave a field, or clear the selection"))
+            close
+        ] })
+        .About => .Some(Form { wide: 400.0, rows: [
+            titled(a.say("مسار", "Masar"))
+            .Soft(a.say("الإصدار ${iso(VERSION)}، برمجة ${iso("Mohammed Jabali (@jabaliov)")}", "Version $VERSION, made by Mohammed Jabali (@jabaliov)"))
+            .Text(a.say("كل شيء يعمل داخل متصفحك: مخططاتك وحلولك لا تُرسل لأي مكان. ومسح بيانات المتصفح يمسحها، فاحفظ ملفاتك.", "Everything runs in your browser: your charts and answers aren’t sent anywhere. Clearing your browser’s data removes them, so save your files."))
+            go(a.say("تنزيل مسار للماك", "Get Masar for Mac"), .Visit(.Releases), .Main)
+            .Half([Press { label: a.say("صفحة مسار", "Website"), msg: .Visit(.Home) }, Press { label: a.say("الإبلاغ عن مشكلة", "Report a Problem"), msg: .Visit(.Issues) }])
+            .Soft(a.say("مفتوح المصدر برخصة ${iso("MIT")}. فكرته من ${iso("Flowgorithm")} لـ ${iso("Devin Cook")}، ومكتوب بلغة ${iso("Blood")}.", "Open source under the MIT License. Inspired by Flowgorithm by Devin Cook, and written in Blood."))
+            close
+        ] })
+        _ => a.form()
+    }
+}

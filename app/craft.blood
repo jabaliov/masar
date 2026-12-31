@@ -1,0 +1,312 @@
+/// Makes and checks questions: fills in their numbers, shuffles, plants bugs, and refuses ones that don't work.
+namespace masar
+
+/// A small repeatable source of chance, so the same seed gives the same exam.
+pub struct Dice { state: u64 }
+
+pub fn Dice.new(seed: u64) -> Dice { Dice { state: seed ^ 0x9E37_79B9_7F4A_7C15 } }
+
+pub fn Dice.next(mut d: Dice, below: u64) -> u64 {
+    if below == 0 { return 0 }
+    d.state = std.u64.wrapping_add(d.state, 0x9E37_79B9_7F4A_7C15)
+    let z = d.state
+    z = std.u64.wrapping_mul(z ^ (z >> 30), 0xBF58_476D_1CE4_E5B9)
+    z = std.u64.wrapping_mul(z ^ (z >> 27), 0x94D0_49BB_1331_11EB)
+    (z ^ (z >> 31)) % below
+}
+
+priv fn shuffled<T: std.Clone>(mut d: Dice, list: Vec<T>) -> Vec<T> {
+    let out = list.clone()
+    let i = out.len()
+    while i > 1 { i -= 1; out.swap(i, d.next(i + 1)) }
+    out
+}
+
+/// Text to number, stable everywhere.
+pub fn seed_of(s: str) -> u64 { let h = std.hash.Xxh64.new(41); h.update(std.bytes.of_str(s)); h.finish() }
+
+priv fn fill(s: str, with: Vec<(str, str)>) -> str {
+    let out = s.clone()
+    for w in with { out = out.replace("{${w.0}}", w.1) }
+    out
+}
+
+priv fn fill_both(b: (str, str), with: Vec<(str, str)>) -> (str, str) { (fill(b.0, with), fill(b.1, with)) }
+
+priv fn fill_list(mut list: Vec<Stmt>, with: Vec<(str, str)>) {
+    for i in 0..list.len() {
+        list[i].a = fill(list[i].a, with)
+        list[i].b = fill(list[i].b, with)
+        list[i].c = fill(list[i].c, with)
+        list[i].d = fill(list[i].d, with)
+        fill_list(mut list[i].body, with)
+        fill_list(mut list[i].other, with)
+    }
+}
+
+priv fn fill_chart(p: Option<Program>, with: Vec<(str, str)>) -> Option<Program> {
+    let .Some(from) = p else { return .None }
+    let c = from.clone()
+    c.title = fill(c.title, with)
+    for i in 0..c.funcs.len() { fill_list(mut c.funcs[i].body, with) }
+    .Some(c)
+}
+
+/// The question with its changing numbers chosen, and expected results worked out from its answer where none were given.
+pub fn Quest.ready(q: Quest, seed: u64) -> Quest {
+    let d = Dice.new(seed ^ seed_of(q.key))
+    let with: Vec<(str, str)> = []
+    for v in q.vars { with.push((v.0.clone(), "${v.1 + d.next((v.2 - v.1 + 1).to_u64()).to_i64()}")) }
+    q.filled(with)
+}
+
+priv fn Quest.filled(q: Quest, with: Vec<(str, str)>) -> Quest {
+    let out = q.clone()
+    if !with.is_empty() {
+        out.title = fill_both(q.title, with)
+        out.task = fill_both(q.task, with)
+        out.after = fill_both(q.after, with)
+        out.hints = [fill_both(h, with) for h in q.hints]
+        for i in 0..out.trials.len() {
+            out.trials[i].given = [fill(g, with) for g in q.trials[i].given]
+            out.trials[i].word = fill(q.trials[i].word, with)
+            out.trials[i].never = fill(q.trials[i].never, with)
+        }
+        out.start = fill_chart(q.start, with)
+        out.answer = fill_chart(q.answer, with)
+    }
+    if q.ask == .Predict { return out }
+    let .Some(p) = out.answer else { return out }
+    let code = compile(p)
+    if !code.issues.is_empty() { return out }
+    let open: Vec<u64> = []
+    for i in 0..out.trials.len() {
+        let t = out.trials[i].clone()
+        if !t.nums.is_empty() || !t.word.is_empty() || !t.never.is_empty() { continue }
+        let (text, why) = play(code, t.given, .English)
+        if !why.is_empty() { continue }
+        let nums = numbers_in(text)
+        if !nums.is_empty() { out.trials[i].nums = nums } else { out.trials[i].word = squeeze(text); open.push(i) }
+    }
+    // Showing every possible word isn't an answer, so the other words are ruled out.
+    for i in open {
+        let others: Vec<str> = []
+        for k in open {
+            let w = out.trials[k].word.clone()
+            if w != out.trials[i].word && !others.contains(w) && !out.trials[i].word.contains(w) { others.push(w) }
+        }
+        out.trials[i].never = std.text.join(others, "|")
+    }
+    // A question about a bug that came without one gets a likely mistake.
+    if out.ask == .Fix && out.start is .None { if out.planted(seed_of(q.key)) is .Some(b) { return b } }
+    out
+}
+
+priv fn mix(mut d: Dice, mut list: Vec<Stmt>) {
+    list = shuffled(mut d, list)
+    for i in 0..list.len() { mix(mut d, mut list[i].body); mix(mut d, mut list[i].other) }
+}
+
+/// The chart a student starts from, when there is one.
+pub fn Quest.given_chart(q: Quest, seed: u64) -> Option<Program> {
+    if q.ask == .Predict { return q.answer.clone() }
+    if q.start is .Some(p) { return .Some(p.clone()) }
+    if q.ask != .Order { return .None }
+    let .Some(p) = q.answer else { return .None }
+    let last = p.clone()
+    for turn in 0..30 {
+        let d = Dice.new(seed + turn)
+        let c = p.clone()
+        for i in 0..c.funcs.len() { mix(mut d, mut c.funcs[i].body) }
+        last = c
+        let code = compile(last)
+        if !code.issues.is_empty() || !all_good(grade(code, q.trials, .English)) { return .Some(last) }
+    }
+    .Some(last)
+}
+
+/// The same text with one operator swapped for its likely mistake, once for each place.
+priv fn slips(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let swaps: [(str, str); 11] = [
+        ("<=", "<"), (">=", ">"), ("==", "!="), ("!=", "=="), ("<", "<="), (">", ">="), ("+", "-"), ("-", "+"), ("*", "+"), (" and ", " or "), (" or ", " and ")
+    ]
+    let quoted = false
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '"' { quoted = !quoted; i += 1; continue }
+        let step: u64 = 1
+        if !quoted {
+            for w in swaps {
+                if i + w.0.len() <= s.len() && s.is_char_boundary(i) && s.is_char_boundary(i + w.0.len()) && s[i..i + w.0.len()] == w.0 {
+                    out.push("${s[..i]}${w.1}${s[i + w.0.len()..]}")
+                    step = w.0.len()
+                    break
+                }
+            }
+        }
+        i += step
+    }
+    match s.trim() { "0" => out.push("1"), "1" => out.push("0"), _ => {} }
+    out
+}
+
+/// Every chart one likely mistake away from this one.
+pub fn mistakes(p: Program) -> Vec<Program> {
+    let out: Vec<Program> = []
+    for f in 0..p.funcs.len() {
+        let ids: Vec<u64> = []
+        gather(p.funcs[f].body, mut ids)
+        for id in ids {
+            let .Some(s) = find(p.funcs[f].body, id) else { continue }
+            let next: Vec<Stmt> = []
+            match s.kind {
+                .Assign => for x in slips(s.b) { let c = s.clone(); c.b = x.clone(); next.push(c) }
+                .If | .While | .Do => for x in slips(s.a) { let c = s.clone(); c.a = x.clone(); next.push(c) }
+                .For => {
+                    for x in slips(s.b) { let c = s.clone(); c.b = x.clone(); next.push(c) }
+                    let c = s.clone()
+                    c.c = "${s.c} - 1"
+                    next.push(c)
+                }
+                .Output => if !s.a.contains("\"") { for x in slips(s.a) { let c = s.clone(); c.a = x.clone(); next.push(c) } }
+                _ => {}
+            }
+            if s.kind == .If && !s.body.is_empty() && !s.other.is_empty() { next.push(Stmt { body: s.other.clone(), other: s.body.clone(), ..s.clone() }) }
+            for n in next {
+                let c = p.clone()
+                let _ = replace(mut c.funcs[f].body, n)
+                if compile(c).issues.is_empty() { out.push(c) }
+                if out.len() >= 60 { return out }
+            }
+        }
+    }
+    out
+}
+
+priv fn gather(list: Vec<Stmt>, mut out: Vec<u64>) {
+    for s in list { out.push(s.id); gather(s.body, mut out); gather(s.other, mut out) }
+}
+
+/// How many likely mistakes the tests notice, out of how many.
+@derive(Copy)
+pub struct Score { good: u64 = 0, all: u64 = 0 }
+
+pub fn Quest.strength(q: Quest) -> Score {
+    let .Some(p) = q.answer else { return Score {} }
+    let caught: u64 = 0
+    let all = mistakes(p)
+    for m in all { if !all_good(grade(compile(m), q.trials, .English)) { caught += 1 } }
+    Score { good: caught, all: all.len() }
+}
+
+/// A "fix the bug" question made from a question with an answer: one mistake the tests notice.
+pub fn Quest.with_bug(q: Quest, seed: u64) -> Option<Quest> { Quest { ask: .Build, ..q.clone() }.ready(seed).planted(seed) }
+
+/// The same, once the numbers are chosen.
+priv fn Quest.planted(ready: Quest, seed: u64) -> Option<Quest> {
+    let p = ready.answer.clone()?
+    let d = Dice.new(seed)
+    let spare: Option<Program> = .None
+    for m in shuffled(mut d, mistakes(p)) {
+        let got = grade(compile(m), ready.trials, .English)
+        if all_good(got) { continue }
+        spare = .Some(m.clone())
+        // The best bug works some of the time.
+        let some = false
+        for x in got { if x.ok { some = true } }
+        if some { break }
+    }
+    let .Some(bad) = spare else { return .None }
+    .Some(Quest { ask: .Fix, start: .Some(bad), vars: [], ..ready.clone() })
+}
+
+priv fn flaw(at: str, ar: str, en: str) -> Flaw { Flaw { at: at.clone(), ar: ar.clone(), en: en.clone() } }
+
+/// What stops a question from being used. Its own answer has to pass its own tests.
+pub fn Quest.flaws(q: Quest, at: str) -> Vec<Flaw> {
+    let out: Vec<Flaw> = []
+    // The smallest numbers, the largest, and a mix in between.
+    let ends: Vec<Vec<(str, str)>> = []
+    if q.vars.is_empty() { ends.push([]) }
+    else {
+        ends.push([(v.0.clone(), "${v.1}") for v in q.vars])
+        ends.push([(v.0.clone(), "${v.2}") for v in q.vars])
+        ends.push([(v.0.clone(), "${v.1 + (v.2 - v.1) / 2}") for v in q.vars])
+    }
+    for with in ends {
+        let r = q.filled(with)
+        let note = if with.is_empty() { "" } else { " (${std.text.join(["${w.0}=${w.1}" for w in with], ", ")})" }
+        r.check(at, note, mut out)
+        if !out.is_empty() { return out }
+    }
+    out
+}
+
+priv fn Quest.check(q: Quest, at: str, note: str, mut out: Vec<Flaw>) {
+    let .Some(p) = q.answer else { out.push(flaw("$at.answer", "السؤال بلا حل نموذجي.", "The question needs a model answer, so Masar can check it.")); return }
+    let code = compile(p)
+    if !code.issues.is_empty() {
+        let why = code.issues[0].why.clone()
+        out.push(flaw("$at.answer", "الحل النموذجي فيه خطأ$note: ${why.show(.Arabic)}", "The model answer has a mistake$note: ${why.show(.English)}"))
+        return
+    }
+    if q.ask == .Predict {
+        let given = if q.trials.is_empty() { Vec.new<str>() } else { q.trials[0].given.clone() }
+        let (text, why) = play(code, given, .English)
+        if !why.is_empty() { out.push(flaw("$at.answer", "المخطط لا يكتمل$note: ${play(code, given, .Arabic).1}", "The chart doesn’t finish$note: $why")) }
+        else if text.is_empty() { out.push(flaw("$at.answer", "المخطط لا يعرض شيئاً ليتوقعه الطالب.", "The chart shows nothing to predict.")) }
+        return
+    }
+    if q.trials.is_empty() { out.push(flaw("$at.tests", "السؤال بلا اختبارات.", "The question needs at least one test.")); return }
+    let got = grade(code, q.trials, .English)
+    let mine = grade(code, q.trials, .Arabic)
+    for i in 0..got.len() {
+        if got[i].ok { continue }
+        let en = if got[i].why.is_empty() { "input (${got[i].given}) should show ${got[i].want}, but the answer shows ${got[i].got}" } else { "input (${got[i].given}): ${got[i].why}" }
+        let ar = if mine[i].why.is_empty() { "مع (${iso(mine[i].given)}) المتوقع ${iso(mine[i].want)} والحل يعرض ${iso(mine[i].got)}" } else { "مع (${iso(mine[i].given)}): ${mine[i].why}" }
+        out.push(flaw("$at.tests[$i]", "الحل النموذجي لا ينجح في هذا الاختبار$note: $ar.", "The model answer fails this test$note: $en."))
+    }
+    if !out.is_empty() { return }
+    let rule = q.broken(p, .English)
+    if !rule.is_empty() { out.push(flaw("$at.answer", "الحل النموذجي يخالف شرط السؤال: ${q.broken(p, .Arabic)}", "The model answer breaks the question’s own rule: $rule")); return }
+    if (q.ask == .Fix || q.ask == .Complete) && q.start is .None {
+        out.push(flaw("$at.start", "هذا النوع يحتاج مخططاً يبدأ منه الطالب.", "This type needs a start chart for the student to work on."))
+        return
+    }
+    let from = q.given_chart(1) ?? Program.blank()
+    let sent = compile(from)
+    if sent.issues.is_empty() && all_good(grade(sent, q.trials, .English)) && q.broken(from, .English).is_empty() {
+        out.push(flaw("$at.start", "المخطط الذي يبدأ منه الطالب محلول أصلاً.", "The start chart already passes every test, so there’s nothing to do."))
+    }
+}
+
+/// Everything that stops a set from being used.
+pub fn Pack.flaws(p: Pack) -> Vec<Flaw> {
+    let out: Vec<Flaw> = []
+    for i in 0..p.quests.len() { for f in p.quests[i].flaws("questions[$i]") { out.push(f.clone()) } }
+    out
+}
+
+/// The questions one student gets: one version from each group, in the set's order or shuffled, with numbers chosen.
+pub fn Pack.deal(p: Pack, seed: u64) -> Vec<Quest> {
+    let d = Dice.new(seed)
+    let groups: Vec<str> = []
+    let hands: Vec<Vec<Quest>> = []
+    for q in p.quests {
+        let name = if q.group.is_empty() { "#${q.key}" } else { q.group.clone() }
+        let at: Option<u64> = .None
+        for i in 0..groups.len() { if groups[i] == name { at = .Some(i) } }
+        if at is .Some(i) { hands[i].push(q.clone()) } else { groups.push(name); hands.push([q.clone()]) }
+    }
+    let out: Vec<Quest> = []
+    for h in hands { out.push(h[d.next(h.len())].ready(seed)) }
+    if p.shuffle { out = shuffled(mut d, out) }
+    if p.pick > 0 && p.pick < out.len() {
+        if p.shuffle { return out.slice(0, p.pick) }
+        // Drop some at random, keeping the order of the rest.
+        while out.len() > p.pick { let _ = out.remove(d.next(out.len())) catch { NotFound => return out } }
+    }
+    out
+}
+

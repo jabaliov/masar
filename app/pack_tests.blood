@@ -1,0 +1,274 @@
+namespace masar
+
+fn sample(extra: str = "", mode: str = "practice") -> str {
+    r#"{"masar":1,"kind":"pack","key":"t-1","title":"Set","mode":"MODE","seconds":60,EXTRA
+    "questions":[{"key":"a","title":"Double","task":"Read {n} once and double it","type":"build","numbers":{"n":[3,9]},
+      "tests":[{"input":["{n}"]},{"input":["0"]}],
+      "answer":[{"declare":"x","type":"integer"},{"input":"x"},{"output":"x * 2"}]},
+     {"key":"b","title":"Say","task":"What shows?","type":"predict","tests":[{"input":["4"]}],
+      "answer":[{"declare":"x","type":"integer"},{"input":"x"},{"output":"x + 1"}]}]}"#.replace("MODE", mode).replace("EXTRA", extra)
+}
+
+fn sit(mode: str, extra: str = "") -> App {
+    let a = App.new()
+    a.now = 1_000_000
+    a.lang = .English
+    a.paste_set(sample(extra, mode))
+    a.sit_down(a.shelf, 0, 5)
+    a
+}
+
+fn doubled(a: App) -> Program { Program { about: a.program.about.clone(), ..sketch("int x\nin x\nout x * 2") } }
+
+fn tap(mut a: App, move m: Msg) { let cmds = ui.Cmds.new<Msg>(); update(mut a, move m, mut cmds) }
+
+test "the built-in sets work" {
+    assert first_steps().quests.len() == 10
+    let p = read_and_fix()
+    assert p.quests.len() == 6
+    for f in p.flaws() { dbg(f.show(.English)) }
+    assert p.flaws().is_empty()
+    for q in p.quests { if q.ask == .Fix || q.ask == .Complete { let s = q.strength(); assert s.good * 10 >= s.all * 7 } }
+}
+
+test "a set survives writing and reading" {
+    let p = read_and_fix()
+    let q = pack_from(read_json(pack_file(p, false))?)?
+    assert pack_file(q, false) == pack_file(p, false)
+    assert q.quests[2].ask == .Order && q.quests[4].start is .Some(_)
+}
+
+test "an exam's file doesn't show its questions" {
+    let p = pack_from(read_json(sample("", "exam"))?)?
+    p.mine = true
+    let text = pack_file(p, true)
+    assert !text.contains("Double") && !text.contains("x * 2") && !text.contains("mine")
+    let q = pack_from(read_json(text)?)?
+    assert q.quests.len() == 2 && !q.mine
+    let kept = pack_from(read_json(pack_file(p, false))?)?
+    assert kept.mine
+}
+
+test "a question with a wrong answer is refused, with the reason" {
+    let a = App.new()
+    a.lang = .English
+    a.paste_set(sample().replace("x * 2", "x * 3").replace(r#"{"input":["0"]}"#, r#"{"input":["5"],"numbers":[10]}"#))
+    assert a.library.len() == 2 && a.flaws.len() == 1
+    assert a.flaws[0].show(.English).contains("should show 10")
+    a.paste_set("Sure! Here it is: nothing")
+    assert a.flaws.len() == 1 && a.library.len() == 2
+    a.paste_set("Here you go:\n```json\n${sample()}\n```\nEnjoy!")
+    assert a.flaws.is_empty() && a.library.len() == 3 && a.sheet == .Set
+    assert a.library[2].quests[0].origin.by == "pasted"
+}
+
+test "changing numbers differ between students and stay the same for one" {
+    let p = pack_from(read_json(sample())?)?
+    let seen: Vec<str> = []
+    for s in 1..30 {
+        let q = p.quests[0].ready(s)
+        assert q.trials[0].given[0] == p.quests[0].ready(s).trials[0].given[0]
+        assert q.task.1.contains("Read ${q.trials[0].given[0]} once")
+        assert all_good(grade(compile(sketch("int x\nin x\nout x * 2")), q.trials, .English))
+        if !seen.contains(q.trials[0].given[0]) { seen.push(q.trials[0].given[0].clone()) }
+    }
+    assert seen.len() >= 5
+}
+
+test "versions of a question are dealt one to a student" {
+    let p = read_and_fix()
+    p.quests[0].group = "g"
+    p.quests[1].group = "g"
+    let first: u64 = 0
+    for s in 1..40 {
+        let hand = p.deal(s)
+        assert hand.len() == 5
+        if hand[0].key == p.quests[0].key { first += 1 }
+    }
+    assert first > 8 && first < 32
+    p.shuffle = true
+    p.pick = 3
+    assert p.deal(3).len() == 3
+}
+
+test "a bug is planted that the tests catch" {
+    let q = lessons()[3].clone()
+    q.answer = .Some(sketch("int n\nin n\nif n >= 60\n  out \"pass\"\nelse\n  out \"fail\""))
+    for s in 1..6 {
+        let .Some(b) = q.with_bug(s) else { assert false; return }
+        assert b.ask == .Fix && b.flaws("q").is_empty()
+    }
+}
+
+test "rules: needed shapes, blanks and order" {
+    let q = lessons()[5].clone()
+    q.needs = [.For]
+    let straight = sketch("int n\nin n\nout 1")
+    assert q.broken(straight, .English).contains("For")
+    let fix = read_and_fix().quests[4].clone()
+    let .Some(p) = fix.answer.clone() else { return }
+    assert fix.broken(p, .English) == ""
+    let _ = p.funcs[0].body.pop()?
+    assert fix.broken(p, .English) != ""
+    let order = read_and_fix().quests[2].clone()
+    let .Some(from) = order.given_chart(4) else { return }
+    assert order.broken(from, .English) == ""
+    from.funcs[0].body[0].a = "other"
+    assert order.broken(from, .English) != ""
+}
+
+test "predicting takes numbers however they're typed" {
+    let q = read_and_fix().quests[0].clone()
+    assert q.predicted("8 8", .Arabic).ok && q.predicted("٨، ٨", .Arabic).ok
+    assert !q.predicted("8 3", .Arabic).ok && !q.predicted("", .Arabic).ok
+}
+
+test "an exam moves on by itself, ends, and hides how it went until then" {
+    let a = sit("exam")
+    a.program = doubled(a)
+    a.code = compile(a.program)
+    tap(mut a, .Hand)
+    let .Some(s) = a.sit.clone() else { return }
+    assert s.at == 1 && s.works[0].ok && a.verdicts.is_empty()
+    tap(mut a, .Run)
+    assert a.vm is .None && !a.notice.is_empty()
+    tap(mut a, .Open(.Stuck))
+    assert a.sheet == .None
+    let cmds = ui.Cmds.new<Msg>()
+    a.clock(a.now + 30_000, mut cmds)
+    assert a.examining()
+    a.clock(a.now + 31_000, mut cmds)
+    assert !a.examining() && a.sheet == .Result
+    let .Some(done) = a.sit.clone() else { return }
+    assert done.over && done.works[0].ok && !done.works[1].ok
+}
+
+test "extra time stretches the clock" {
+    let a = sit("exam")
+    a.extra = 50
+    a.sit_down(a.shelf, 0, 5)
+    let .Some(s) = a.sit else { return }
+    assert s.left == .Some(90_000) && s.start_no == 2
+}
+
+test "leaving an exam asks, then submits it" {
+    let a = sit("exam")
+    tap(mut a, .Ask(.New))
+    assert a.asking is .Some(_)
+    tap(mut a, .Go(.New))
+    assert a.sheet == .Result && !a.examining()
+}
+
+test "a result keeps how the answer was made, out of sight, and notices changes" {
+    let a = sit("exam")
+    a.who = "Sara"
+    let cmds = ui.Cmds.new<Msg>()
+    a.clock(a.now + 5000, mut cmds)
+    a.sel = .Place(Gap {})
+    tap(mut a, .Add(.Declare))
+    tap(mut a, .Edit { slot: .A, text: "x" })
+    tap(mut a, .Edit { slot: .A, text: "x, y, total, average" })
+    a.clip = sketch("out 1\nout 2").funcs[0].body.clone()
+    tap(mut a, .Paste)
+    tap(mut a, .Away(true))
+    a.clock(a.now + 9000, mut cmds)
+    tap(mut a, .Away(false))
+    a.finish(mut cmds)
+    let text = ""
+    for p in a.outbox { if p.to == .Result { text = p.text.clone() } }
+    for hidden in ["beats", "pasted", "active", "tries"] { assert !text.contains(hidden) }
+    let r = read_result(text)?
+    assert r.intact && r.student == "Sara" && r.all == 2
+    let w = r.detail.list("answers")[0].clone()
+    let beats = w.text("beats")
+    assert beats.contains("5000a1") && beats.contains("t19") && beats.contains("x2") && beats.contains("o9")
+    assert w.count("first") == 5000 && w.get("source") is .Some(_)
+    assert !read_result(text.replace("\"good\": 0", "\"good\": 2"))?.intact
+}
+
+test "practice remembers attempts, and asks for a level that fits" {
+    let a = sit("practice")
+    tap(mut a, .Check)
+    assert !a.passed()
+    a.program = doubled(a)
+    a.code = compile(a.program)
+    tap(mut a, .Check)
+    assert a.passed() && a.solved == ["t-1/a"] && a.history.len() == 1
+    a.by_level = true
+    assert a.wish_text().contains("Double") && a.wish_text().contains("last mistake")
+    let back = progress_from(progress_to(a.history))
+    assert back.len() == 1 && back[0].tries == 2 && back[0].ok
+    tap(mut a, .Next)
+    let .Some(w) = a.work() else { return }
+    assert w.quest.ask == .Predict
+    tap(mut a, .Edit { slot: .Form(.Said), text: "5" })
+    tap(mut a, .Check)
+    assert a.passed()
+}
+
+test "the stuck text has the question, the chart, the failure and the guess, but no answer" {
+    let a = sit("practice")
+    a.program = Program { about: a.program.about.clone(), ..sketch("int x\nin x\nout x * 5") }
+    a.code = compile(a.program)
+    a.guess = "the sum"
+    let t = a.stuck_text()
+    assert t.contains("double it") && t.contains("the sum") && t.contains("expected") && t.contains("Don’t give me the answer")
+    assert !t.contains("x * 2")
+}
+
+test "a follow-up asks about the student's own chart" {
+    let a = sit("practice", "\"follow_up\": true,")
+    a.program = doubled(a)
+    a.code = compile(a.program)
+    tap(mut a, .Check)
+    let .Some(s) = a.sit.clone() else { return }
+    let .Some(o) = s.own else { assert false; return }
+    let (text, _) = play(a.code, o.given, .English)
+    tap(mut a, .Edit { slot: .Form(.Own), text })
+    tap(mut a, .AnswerOwn)
+    let .Some(w) = a.work() else { return }
+    assert w.own == .Some(true)
+}
+
+test "a teacher writes a set from start to finish" {
+    let a = App.new()
+    a.now = 1_000_000
+    a.lang = .English
+    tap(mut a, .Draft(.New))
+    tap(mut a, .Edit { slot: .Form(.SetTitle), text: "Mine" })
+    tap(mut a, .Draft(.AddQuest))
+    tap(mut a, .Edit { slot: .Form(.Title), text: "Limit" })
+    tap(mut a, .Edit { slot: .Form(.Task), text: "Say big from 10 up" })
+    a.program = sketch("int n\nin n\nif n >= 10\n  out \"big\"\nelse\n  out \"small\"")
+    a.code = compile(a.program)
+    tap(mut a, .Draft(.UseAnswer))
+    tap(mut a, .Edit { slot: .Form(.In(0)), text: "10" })
+    tap(mut a, .Edit { slot: .Form(.Out(0)), text: "big" })
+    tap(mut a, .Draft(.AddTest))
+    tap(mut a, .Edit { slot: .Form(.In(1)), text: "9" })
+    tap(mut a, .Draft(.Ask(.Fix)))
+    tap(mut a, .Draft(.PlantBug))
+    tap(mut a, .Draft(.Check))
+    for f in a.flaws { dbg(f.show(.English)) }
+    assert a.flaws.is_empty() && a.strong.all > 0
+    tap(mut a, .Draft(.Close))
+    tap(mut a, .Draft(.Save))
+    assert a.draft is .None && a.library.len() == 3 && a.library[2].quests[0].ask == .Fix
+    assert a.library[2].quests[0].origin.by == "person" && a.library[2].quests[0].origin.edits > 5
+    tap(mut a, .Draft(.Remove(2)))
+    assert a.library.len() == 3
+    tap(mut a, .Draft(.Remove(2)))
+    assert a.library.len() == 2
+}
+
+test "a chart survives as JSON" {
+    for e in examples() {
+        let p = load(std.bytes.of_str(e.file))?
+        let doc = doc_from(chart_file(p))?
+        let .Chart(q) = doc else { assert false; return }
+        let x = compile(p)
+        let y = compile(q)
+        assert x.issues.len() == y.issues.len()
+        assert generate(p, x, .Python, .English) == generate(q, y, .Python, .English)
+    }
+}

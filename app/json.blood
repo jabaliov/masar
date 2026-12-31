@@ -1,0 +1,123 @@
+/// JSON as a tree, for files people and AI tools write by hand.
+namespace masar
+
+pub enum J { Null, Bool(bool), Num(str), Text(str), List(Vec<J>), Map(Vec<(str, J)>) }
+
+/// What's wrong in a file, and where: `questions[2].answer`.
+@derive(Eq, Show)
+pub struct Flaw { at: str, ar: str, en: str }
+
+pub fn Flaw.show(f: Flaw, lang: Speech) -> str {
+    let text = if lang == .Arabic { f.ar.clone() } else { f.en.clone() }
+    if f.at.is_empty() { text } else { if lang == .Arabic { "${iso(f.at)}: $text" } else { "${f.at}: $text" } }
+}
+
+priv fn tree(c: std.json.Cursor) -> J fails { std.json.Bad } {
+    match c.kind()? {
+        .Null => .Null
+        .Bool => .Bool(c.as_bool()?)
+        .Str => .Text(c.as_str()?)
+        .Array => {
+            let out: Vec<J> = []
+            let rest = c
+            while rest.next_elem()? is .Some(x) { out.push(tree(x)?) }
+            .List(out)
+        }
+        .Object => {
+            let out: Vec<(str, J)> = []
+            let rest = c
+            while rest.next_field()? is .Some(f) { out.push((f.key_str()?, tree(f.value)?)) }
+            .Map(out)
+        }
+        _ => .Num(std.text.from_utf8_slice(c.raw()?) catch { _ => "0" })
+    }
+}
+
+/// Reads JSON, also when it's wrapped in the ``` fence an AI chat puts around it.
+pub fn read_json(text: str) -> J fails { Flaw } {
+    let s = text.trim()
+    if s.contains("```") {
+        let from = s.find("{") catch { NotFound => 0 }
+        let to = from
+        for i in from..s.len() { if s.byte(i) == '}' { to = i + 1 } }
+        if to > from { s = s[from..to].clone() }
+    }
+    if s.is_empty() { fail Flaw { at: "", ar: "ما فيه شيء مكتوب.", en: "There’s nothing here." } }
+    let bytes = std.bytes.of_str(s)
+    tree(std.json.Cursor.new(bytes)) catch {
+        e => fail Flaw { at: "", ar: "النص ليس بصيغة JSON صحيحة: ${iso(e.format_in(bytes))}", en: "This isn’t valid JSON: ${e.format_in(bytes)}" }
+    }
+}
+
+pub fn J.get(j: J, key: str) -> Option<J> {
+    if j is .Map(list) { for p in list { if p.0 == key { return if p.1 is .Null { .None } else { .Some(p.1.clone()) } } } }
+    .None
+}
+
+/// A text, a number written as text, or empty.
+pub fn J.text(j: J, key: str) -> str {
+    match j.get(key) { .Some(.Text(s)) => s, .Some(.Num(n)) => n, .Some(.Bool(b)) => if b { "true" } else { "false" }, _ => "" }
+}
+
+pub fn J.yes(j: J, key: str, fallback: bool = false) -> bool { if j.get(key) is .Some(.Bool(b)) { b } else { fallback } }
+
+pub fn J.count(j: J, key: str) -> u64 {
+    if j.get(key) is .Some(.Num(n)) { return std.num.parse_u64(n) catch { _ => 0 } }
+    0
+}
+
+pub fn J.list(j: J, key: str) -> Vec<J> { if j.get(key) is .Some(.List(l)) { l } else { [] } }
+
+/// A list of texts; a single text counts as a list of one.
+pub fn J.texts(j: J, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    match j.get(key) {
+        .Some(.List(l)) => for x in l { match x { .Text(s) => out.push(s.clone()), .Num(n) => out.push(n.clone()), .Bool(b) => out.push(if b { "true" } else { "false" }), _ => {} } }
+        .Some(.Text(s)) => out.push(s)
+        .Some(.Num(n)) => out.push(n)
+        _ => {}
+    }
+    out
+}
+
+pub fn jt(s: str) -> J { .Text(s.clone()) }
+pub fn jn(n: u64) -> J { .Num("$n") }
+
+priv fn J.write(j: J, mut out: std.bytes.Bytes, pad: str) {
+    match j {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Num(n) => out.push_str(n)
+        .Text(s) => out.push_str(std.json.encode(s))
+        .List(l) => {
+            if l.is_empty() { out.push_str("[]"); return }
+            let plain = true
+            for x in l { if x is .List(_) | .Map(_) { plain = false } }
+            out.push_str("[")
+            for i in 0..l.len() {
+                if i > 0 { out.push_str(if plain { ", " } else { "," }) }
+                if !plain { out.push_str("\n$pad  ") }
+                l[i].write(mut out, "$pad  ")
+            }
+            out.push_str(if plain { "]" } else { "\n$pad]" })
+        }
+        .Map(m) => {
+            let short = m.len() <= 4
+            for p in m { if p.1 is .List(_) | .Map(_) { short = false } }
+            out.push_str("{")
+            for i in 0..m.len() {
+                if i > 0 { out.push_str(",") }
+                out.push_str(if short { " " } else { "\n$pad  " })
+                out.push_str("${std.json.encode(m[i].0)}: ")
+                m[i].1.write(mut out, "$pad  ")
+            }
+            out.push_str(if m.is_empty() { "}" } else if short { " }" } else { "\n$pad}" })
+        }
+    }
+}
+
+pub fn J.show(j: J) -> str {
+    let out = std.bytes.Bytes.new()
+    j.write(mut out, "")
+    out.to_str() catch { _ => "" }
+}

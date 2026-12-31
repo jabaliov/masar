@@ -1,0 +1,231 @@
+/// What the panel beside the chart shows, as rows both the Mac window and the web page draw.
+namespace masar
+
+const ALL_TYPES: [Type; 4] = [.Integer, .Real, .Text, .Bool]
+
+priv fn type_names(lang: Speech) -> Vec<str> {
+    if lang == .Arabic { ["صحيح", "عشري", "نص", "منطقي"] } else { ["Integer", "Real", "String", "Bool"] }
+}
+
+priv fn type_index(t: Type) -> u64 { match t { .Integer => 0, .Real => 1, .Text => 2, .Bool => 3 } }
+
+priv fn button(label: str, msg: Msg, weight: Weight = .Plain) -> Press { Press { label: label.clone(), weight, msg: msg.clone() } }
+
+/// A field of the chart itself. Expressions read left to right in both languages.
+priv fn blank_for(label: str, hint: str, value: str, slot: Part, bad: bool = false, code: bool = true) -> Piece {
+    .Field(Blank { label: label.clone(), hint: hint.clone(), value: value.clone(), slot, code, bad })
+}
+
+pub fn App.side_rows(a: App) -> Vec<Piece> {
+    match a.sel {
+        .Place(_) => a.palette_rows()
+        .Function => a.function_rows()
+        .Shape(_) => if a.many() > 1 { a.several_rows() } else if a.selected() is .Some(s) { a.shape_rows(s) } else { a.function_rows() }
+    }
+}
+
+priv fn App.palette_rows(a: App) -> Vec<Piece> {
+    let out: Vec<Piece> = [
+        .Head { text: a.say("أضف شكلاً", "Add a Shape"), side: "", hot: false }
+        .Soft(a.say("سيُضاف مكان علامة + المحددة.", "It goes where the selected + is."))
+        .Palette
+    ]
+    if !a.clip.is_empty() { out.push(.Wide(button(a.say("لصق المنسوخ هنا", "Paste Here"), .Paste))) }
+    out
+}
+
+/// Actions on neighbouring shapes selected together.
+priv fn App.several_rows(a: App) -> Vec<Piece> {
+    let n = a.many()
+    let ar = if n == 2 { "شكلان محددان" } else if n <= 10 { "$n أشكال محددة" } else { "$n شكلاً محدداً" }
+    let out: Vec<Piece> = [
+        .Head { text: a.say(ar, "$n Shapes Selected"), side: "", hot: false }
+        .Soft(a.say("اسحبها إلى مكان آخر، أو انسخها والصقها عند أي علامة +.", "Drag them somewhere else, or copy them and paste at any +."))
+        .Half([button(a.say("نسخ", "Copy"), .CopyShapes), button(a.say("قص", "Cut"), .CutShapes)])
+    ]
+    a.edit_rows(mut out)
+    out
+}
+
+priv fn App.edit_rows(a: App, mut out: Vec<Piece>) {
+    out.push(.Half([button(a.say("لأعلى", "Move Up"), .Move(false)), button(a.say("لأسفل", "Move Down"), .Move(true))]))
+    out.push(.Half([button(a.say("تكرار", "Duplicate"), .Duplicate), button(a.say("حذف", "Delete"), .Delete, .Danger)]))
+}
+
+priv fn App.shape_rows(a: App, s: Stmt) -> Vec<Piece> {
+    let out: Vec<Piece> = [.Shape(s.kind), .Soft(s.kind.help(a.lang))]
+    let issue = a.issue_at(s.id)
+    let bad = issue is .Some(_)
+    match s.kind {
+        .Declare => {
+            out.push(blank_for(a.say("الاسم", "Name"), a.say("مثل: x أو x, y", "Such as x or x, y"), s.a, .A, bad))
+            out.push(.Pick { label: a.say("النوع", "Type"), names: type_names(a.lang), on: type_index(s.ty), msgs: [Msg.SetType(t) for t in ALL_TYPES] })
+            out.push(.Switch { label: a.say("مصفوفة", "Array"), on: s.flag, msg: .Flag })
+            if s.flag { out.push(blank_for(a.say("عدد العناصر", "Number of elements"), "10", s.b, .B)) }
+        }
+        .Assign => {
+            out.push(blank_for(a.say("المتغير", "Variable"), "x", s.a, .A, bad))
+            out.push(blank_for(a.say("القيمة", "Value"), "x + 1", s.b, .B, bad))
+        }
+        .Input => out.push(blank_for(a.say("احفظ الجواب في", "Store the answer in"), "x", s.a, .A, bad))
+        .Output => {
+            out.push(blank_for(a.say("ما يُعرض", "What to show"), "\"x = \" & x", s.a, .A, bad))
+            out.push(.Soft(a.say("ضع النص بين \" \"، واربط الأجزاء بعلامة &", "Put text in \" \" and join parts with &")))
+            out.push(.Switch { label: a.say("سطر جديد بعده", "New line after"), on: s.flag, msg: .Flag })
+        }
+        .If | .While | .Do => out.push(blank_for(a.say("الشرط", "Condition"), "x > 0", s.a, .A, bad))
+        .For => {
+            out.push(blank_for(a.say("متغير العدّ", "Counting variable"), "i", s.a, .A, bad))
+            out.push(blank_for(a.say("من", "From"), "1", s.b, .B, bad))
+            out.push(blank_for(a.say("إلى", "To"), "10", s.c, .C, bad))
+            out.push(blank_for(a.say("مقدار الخطوة", "Step"), "1", s.d, .D, bad))
+            out.push(.Switch { label: a.say("عدّ تنازلي", "Count down"), on: s.flag, msg: .Flag })
+        }
+        .Call => out.push(blank_for(a.say("الدالة وقيمها", "Function and values"), "func1(x, 5)", s.a, .A, bad))
+        .Comment => out.push(blank_for(a.say("الملاحظة", "Note"), "", s.a, .A, false, false))
+        .Break => {}
+    }
+    if issue is .Some(p) { out.push(.Bad(p.show(a.lang))) }
+    out.push(.Line)
+    a.edit_rows(mut out)
+    // The lines of code this shape turns into.
+    if a.code.issues.is_empty() {
+        let made = listing(a.program, a.code, a.target, a.lang)
+        let lines = made.text.lines()
+        let mine: Vec<str> = []
+        for i in 0..std.num.min(lines.len(), made.marks.len()) { if made.marks[i] == s.id && mine.len() < 4 { mine.push(lines[i].trim()) } }
+        if !mine.is_empty() { out.push(.Code { label: a.say("في ${a.target.label(a.lang)}", "In ${a.target.label(a.lang)}"), lines: mine, ltr: a.target != .Pseudo || a.lang == .English }) }
+    }
+    out
+}
+
+priv fn App.function_rows(a: App) -> Vec<Piece> {
+    let f = a.func
+    let out: Vec<Piece> = []
+    if a.issue_at(0) is .Some(p) { out.push(.Bad(p.show(a.lang))) }
+    if f == 0 {
+        out.push(.Head { text: a.say("المخطط", "Flowchart"), side: "", hot: false })
+        out.push(blank_for(a.say("العنوان", "Title"), a.say("بدون عنوان", "Untitled"), a.program.title, .Title, false, false))
+        out.push(blank_for(a.say("إعداد", "Author"), a.say("اسمك", "Your name"), a.program.author, .Author, false, false))
+        out.push(.Title(a.say("طريقة العمل", "How it works")))
+        out.push(.Soft(a.say("اضغط + على السهم لتفتح دائرة الأشكال.", "Click + on an arrow to open the ring of shapes.")))
+        out.push(.Soft(a.say("اضغط أي شكل لتعديله.", "Click a shape to edit it.")))
+        out.push(.Soft(a.say("اسحب الشكل لتنقله، واضغط مع Shift لتحدد عدة أشكال.", "Drag a shape to move it. Shift-click to select several.")))
+        out.push(.Soft(a.say("«خطوة» تنفذ شكلاً واحداً، و«خطوة للخلف» ترجع بالتنفيذ.", "Step runs one shape. Step Back returns to the one before.")))
+        out.push(.Soft(a.say("بالكيبورد: الأسهم للتنقل، و↩ للتعديل أو الإضافة، و⌫ للحذف.", "On the keyboard: arrows move, ↩ edits or adds, ⌫ deletes.")))
+        out.push(.Wide(button(a.say("كل الاختصارات", "All Shortcuts"), .Open(.Keys))))
+        return out
+    }
+    out.push(.Head { text: a.say("الدالة", "Function"), side: "", hot: false })
+    out.push(blank_for(a.say("الاسم", "Name"), "func1", a.program.funcs[f].name, .FuncName))
+    out.push(.Title(a.say("القيم المُدخلة", "Parameters")))
+    for i in 0..a.program.funcs[f].params.len() {
+        let p = a.program.funcs[f].params[i].clone()
+        out.push(blank_for("", a.say("الاسم", "Name"), p.name, .Param(i)))
+        out.push(.Half([button(p.ty.label(a.lang), .ParamType(i)), button(if p.array { a.say("مصفوفة", "Array") } else { a.say("قيمة", "Single") }, .ParamArray(i)), button(a.say("حذف", "Delete"), .DropParam(i), .Danger)]))
+    }
+    out.push(.Wide(button(a.say("إضافة قيمة مُدخلة", "Add Parameter"), .AddParam)))
+    let ret = a.program.funcs[f].ret
+    out.push(.Switch { label: a.say("ترجع نتيجة", "Returns a result"), on: ret is .Some(_), msg: .SetReturn(if ret is .Some(_) { .None } else { .Some(.Integer) }) })
+    if ret is .Some(t) {
+        out.push(.Pick { label: "", names: type_names(a.lang), on: type_index(t), msgs: [Msg.SetReturn(.Some(x)) for x in ALL_TYPES] })
+        out.push(blank_for(a.say("المتغير الذي تُرجع قيمته", "Variable to return"), "result", a.program.funcs[f].ret_var, .RetVar))
+    }
+    out.push(.Line)
+    out.push(.Wide(button(a.say("حذف الدالة", "Delete Function"), .DropFunc, .Danger)))
+    out
+}
+
+/// One button of the toolbar. `green` and `red` are the run and stop colours.
+pub struct Tool { key: str, symbol: str, label: str, on: bool, msg: Msg, tint: Tint = .Usual }
+
+@derive(Copy, Eq)
+pub enum Tint { Usual, Green, Red, Accent }
+
+priv fn tool_of(key: str, symbol: str, label: str, on: bool, msg: Msg, tint: Tint = .Usual) -> Tool { Tool { key: key.clone(), symbol: symbol.clone(), label: label.clone(), on, msg: msg.clone(), tint } }
+
+/// The toolbar's three groups.
+pub fn App.tools(a: App) -> [Vec<Tool>; 4] {
+    let news = a.news == .Found || a.news == .Fetching || a.news == .Ready
+    [
+        [
+            tool_of("new", "doc.badge.plus", a.say("جديد", "New"), true, .Ask(.New))
+            tool_of("open", "folder", a.say("فتح", "Open"), true, .Ask(.Open))
+            tool_of("save", "square.and.arrow.down", a.say("حفظ", "Save"), a.dirty || a.path.is_empty(), .Save)
+            tool_of("export", "square.and.arrow.up", a.say("تصدير", "Export"), true, .Open(.Export))
+            tool_of("examples", "books.vertical", a.say("أمثلة", "Examples"), true, .Open(.Examples))
+            tool_of("exercises", "checkmark.seal", a.say("تمارين", "Exercises"), true, .Open(.Exercises))
+        ]
+        [
+            tool_of("undo", "arrow.uturn.backward", a.say("تراجع", "Undo"), a.past.len() > 0, .Undo)
+            tool_of("redo", "arrow.uturn.forward", a.say("إعادة", "Redo"), a.future.len() > 0, .Redo)
+        ]
+        [
+            if a.playing { tool_of("run", "pause.fill", a.say("إيقاف مؤقت", "Pause"), true, .Pause, .Accent) } else { tool_of("run", "play.fill", a.say("تشغيل", "Run"), true, .Run, .Green) }
+            tool_of("back", "backward.frame.fill", a.say("خطوة للخلف", "Step Back"), a.trail.len() > 0, .Back)
+            tool_of("step", "forward.frame.fill", a.say("خطوة", "Step"), !a.waiting(), .Step)
+            tool_of("stop", "stop.fill", a.say("إنهاء", "Stop"), a.vm is .Some(_), .Stop, .Red)
+        ]
+        [
+            tool_of("dark", if a.dark { "sun.max" } else { "moon" }, if a.dark { a.say("فاتح", "Light") } else { a.say("داكن", "Dark") }, true, .Dark)
+            if news { tool_of("news", "arrow.down.circle.fill", a.say("تحديث", "Update"), true, .Open(.About), .Accent) } else { tool_of("about", "info.circle", a.say("حول", "About"), true, .Open(.About)) }
+            tool_of("lang", "globe", if a.lang == .Arabic { "English" } else { "العربية" }, true, .Speech)
+        ]
+    ]
+}
+
+/// What an empty results panel says: a symbol, a title and a line. None while there is something to show.
+pub fn App.nothing_yet(a: App) -> Option<(str, str, str)> {
+    match a.panel {
+        .Console => {
+            if a.vm is .Some(_) { return .None }
+            .Some(if a.code.issues.is_empty() { ("play.circle", a.say("جاهز للتشغيل", "Ready to Run"), a.say("ما يعرضه المخطط يظهر هنا.", "What the chart shows appears here.")) }
+            else { ("exclamationmark.triangle", a.say("في أشكال تحتاج تعديل", "Some Shapes Need Attention"), a.say("الأشكال الحمراء فيها أخطاء. اضغط أي واحد لتعرف السبب.", "Shapes in red have mistakes. Click one to see why.")) })
+        }
+        .Values => if a.vm is .Some(_) { .None } else { .Some(("shippingbox", a.say("لا توجد متغيرات بعد", "No Variables Yet"), a.say("شغّل المخطط أو نفذه خطوة خطوة لترى القيم تتغير.", "Run or step through the chart to watch values change."))) }
+        .Trace => if a.traced().is_empty() || a.func >= a.code.units.len() { .Some(("tablecells", a.say("جدول التتبع فارغ", "Nothing Traced Yet"), a.say("شغّل المخطط، وسيُسجَّل هنا كل تغيّر في المتغيرات خطوة خطوة.", "Run the chart, and every change to a variable is recorded here, step by step."))) } else { .None }
+        .Source => if a.code.issues.is_empty() { .None } else { .Some(("chevron.left.forwardslash.chevron.right", a.say("الكود غير جاهز", "Code Isn’t Ready"), listing(a.program, a.code, a.target, a.lang).text)) }
+    }
+}
+
+/// The rows of the trace that belong to the function on screen.
+pub fn App.traced(a: App) -> Vec<u64> { [i for i in 0..a.rows.len() if a.rows[i].unit == a.func] }
+
+/// The choices of the panel tabs, the speeds and the languages.
+pub fn App.panel_names(a: App) -> Vec<str> { [a.say("الشاشة", "Console"), a.say("المتغيرات", "Variables"), a.say("التتبع", "Trace"), a.say("الكود", "Code")] }
+pub fn App.pace_names(a: App) -> Vec<str> { [a.say("بطيئة", "Slow"), a.say("متوسطة", "Medium"), a.say("سريعة", "Fast"), a.say("فورية", "Instant")] }
+const PANELS: [Panel; 4] = [.Console, .Values, .Trace, .Source]
+const PACES: [Pace; 4] = [.Slow, .Medium, .Fast, .Instant]
+
+/// What a run ended with, if it has.
+pub fn App.ending(a: App) -> str {
+    let .Some(vm) = a.vm else { return "" }
+    match vm.status { .Done => a.say("انتهى التنفيذ.", "Finished."), .AtBreak => a.say("توقف عند نقطة التوقف.", "Paused at a breakpoint."), _ => "" }
+}
+
+/// The examples, and the question before leaving unsaved work or an exam.
+pub fn App.example_rows(a: App) -> Vec<Piece> {
+    let out: Vec<Piece> = [.Head { text: a.say("افتح مثالاً", "Open an Example"), side: "", hot: false }]
+    let list = examples()
+    for i in 0..list.len() { out.push(.Wide(button(if a.lang == .Arabic { list[i].title } else { list[i].english }, .Ask(.Example(i))))) }
+    out.push(.Wide(button(a.say("إلغاء", "Cancel"), .Cancel, .Quiet)))
+    out
+}
+
+pub fn App.leaving_rows(a: App, then: Then) -> Vec<Piece> {
+    if a.examining() {
+        return [
+            .Head { text: a.say("تنهي الاختبار الآن؟", "End the exam now?"), side: "", hot: false }
+            .Soft(a.say("يُسلَّم ما أنجزته، ولا يمكنك الرجوع إليه.", "What you’ve done is submitted, and you can’t come back to it."))
+            .Wide(button(a.say("متابعة الاختبار", "Keep Going"), .Cancel, .Main))
+            .Wide(button(a.say("تسليم وإنهاء", "Submit and Finish"), .Go(then), .Danger))
+        ]
+    }
+    [
+        .Head { text: a.say("هل تريد حفظ التغييرات؟", "Save your changes?"), side: "", hot: false }
+        .Soft(a.say("ستضيع إذا لم تحفظها.", "They’ll be lost if you don’t save them."))
+        .Wide(button(a.say("حفظ", "Save"), .SaveFirst, .Main))
+        .Wide(button(a.say("عدم الحفظ", "Don’t Save"), .Go(then), .Danger))
+        .Wide(button(a.say("إلغاء", "Cancel"), .Cancel))
+    ]
+}

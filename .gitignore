@@ -10,3 +10,4 @@
 build.noindex/
 samples/flowgorithm.org/
 .DS_Store
+web/masar.wasm

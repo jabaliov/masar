@@ -1,0 +1,219 @@
+/// Marks a chart by running it, as if someone typed the answers.
+namespace masar
+
+/// How one trial went.
+pub struct Verdict { ok: bool, given: str, want: str, got: str, why: str = "" }
+
+/// Enough for any sensible answer to these exercises; more means a loop that never ends.
+const TRIAL_STEPS: u64 = 100_000
+
+/// Numbers standing on their own in shown text; the 1 in `x1` doesn't count.
+pub fn numbers_in(text: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let cs: Vec<u32> = []
+    for c in plain_digits(text).chars() { let u: u32 = c; cs.push(u) }
+    let i: u64 = 0
+    while i < cs.len() {
+        let c = cs[i]
+        if letter(c) { while i < cs.len() && (letter(cs[i]) || digit(cs[i]) is .Some(_)) { i += 1 }; continue }
+        if digit(c) is .None { i += 1; continue }
+        let word = if i > 0 && cs[i - 1] == '-' && (i == 1 || digit(cs[i - 2]) is .None) { "-" } else { "" }
+        while i < cs.len() && (digit(cs[i]) is .Some(_) || (cs[i] == '.' && i + 1 < cs.len() && digit(cs[i + 1]) is .Some(_))) { word.push_scalar(cs[i]); i += 1 }
+        let x = std.num.parse_f64(word) catch { _ => continue }
+        out.push(x)
+    }
+    out
+}
+
+/// Spelling differences a learner shouldn't lose marks for.
+priv fn plain_word(s: str) -> str {
+    let out = ""
+    for c in std.text.ascii_lower_str(s).chars() {
+        let u: u32 = c
+        if u >= 0x64B && u <= 0x652 { continue }
+        if u == 0x623 || u == 0x625 || u == 0x622 { out.push_scalar(0x627) }
+        else if u == 0x649 { out.push_scalar(0x64A) }
+        else if u == 0x629 { out.push_scalar(0x647) }
+        else { out.push_char(c) }
+    }
+    out
+}
+
+/// Whether any of the `|`-separated words appears whole. Something longer than one word only has to appear.
+priv fn has_word(text: str, any: str) -> bool {
+    if any.trim().is_empty() { return false }
+    let whole = squeeze(text)
+    let wanted: Vec<str> = []
+    for w in any.split("|") {
+        let one = squeeze(w)
+        let single = !one.is_empty()
+        for c in one.chars() { let u: u32 = c; if !letter(u) { single = false } }
+        if single { wanted.push(one) } else if !one.is_empty() && whole.contains(one) { return true }
+    }
+    let word = ""
+    for c in "$whole ".chars() {
+        let u: u32 = c
+        if letter(u) { word.push_char(c); continue }
+        for w in wanted { if w == word { return true } }
+        word = ""
+    }
+    false
+}
+
+/// Spelling evened out, with single spaces and Latin digits.
+pub fn squeeze(s: str) -> str {
+    let parts: Vec<str> = []
+    for l in plain_word(plain_digits(s)).lines() { for w in l.split(" ") { if !w.trim().is_empty() { parts.push(w.trim()) } } }
+    std.text.join(parts, " ")
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() <= 0.006 }
+
+priv fn Trial.passes(t: Trial, text: str) -> bool {
+    if !t.word.is_empty() || !t.never.is_empty() {
+        if (!t.word.is_empty() && !has_word(text, t.word)) || has_word(text, t.never) { return false }
+        if t.nums.is_empty() { return true }
+    }
+    let got = numbers_in(text)
+    if got.len() < t.nums.len() { return false }
+    let extra = got.len() - t.nums.len()
+    for i in 0..t.nums.len() { if !near(got[extra + i], t.nums[i]) { return false } }
+    // Repeating what was typed in, as in "5 × 3 = 15", is fine. Any other number isn't part of the answer.
+    for i in 0..extra {
+        let known = false
+        for g in t.given { let x = std.num.parse_f64(g) catch { _ => std.f64.NAN }; if near(x, got[i]) { known = true } }
+        if !known { return false }
+    }
+    true
+}
+
+priv fn Trial.wanted(t: Trial, lang: Speech) -> str {
+    if !t.word.is_empty() && t.nums.is_empty() {
+        let both = t.word.split("|")
+        for w in both { if has_arabic(w) == (lang == .Arabic) { return w.trim() } }
+        return both[0].trim()
+    }
+    let parts: Vec<str> = []
+    for x in t.nums {
+        let s = ""
+        if x.trunc() == x { s = real_text(x) } else { s.push_f64(x, 2) }
+        parts.push(s)
+    }
+    std.text.join(parts, " ")
+}
+
+/// What a chart shows after its last answer, or why it couldn't finish.
+pub fn play(code: Code, given: Vec<str>, lang: Speech) -> (str, str) {
+    let ar = lang == .Arabic
+    let vm = Vm.start(code, 7)
+    let next: u64 = 0
+    let why = ""
+    let left = TRIAL_STEPS
+    while why.is_empty() {
+        if left == 0 { why = if ar { "لم ينته التنفيذ. تأكد أن شرط الحلقة يصير خطأ في النهاية." } else { "The run never ended. Make sure the loop’s condition turns false at some point." }; break }
+        vm.run(code, 1000)
+        left -= 1000
+        match vm.status {
+            .Done => break
+            .Failed(p) => why = p.show(lang)
+            .Waiting(_) => {
+                if next >= given.len() { why = if ar { "المخطط يطلب قيماً أكثر من المطلوب." } else { "The chart asks for more values than the task gives." }; break }
+                vm.answer(code, given[next]) catch { p => why = p.show(lang) }
+                next += 1
+            }
+            _ => {}
+        }
+    }
+    let text = ""
+    for line in vm.lines {
+        if line.mine { text = ""; continue }
+        text.push(line.text)
+        if !line.open { text.push("\n") }
+    }
+    if why.is_empty() && next < given.len() { why = if ar { "المخطط لم يقرأ كل القيم المعطاة." } else { "The chart didn’t read every value the task gives." } }
+    (text.trim(), why)
+}
+
+/// Runs the chart on every trial.
+pub fn grade(code: Code, trials: Vec<Trial>, lang: Speech) -> Vec<Verdict> {
+    let ar = lang == .Arabic
+    let out: Vec<Verdict> = []
+    for t in trials {
+        let (text, why) = play(code, t.given, lang)
+        let ok = why.is_empty() && t.passes(text)
+        out.push(Verdict { ok, given: std.text.join(t.given, if ar { "، " } else { ", " }), want: t.wanted(lang), got: text.replace("\n", " ").trim(), why })
+    }
+    out
+}
+
+priv fn uses(list: Vec<Stmt>, k: Kind) -> bool {
+    for s in list { if s.kind == k || uses(s.body, k) || uses(s.other, k) { return true } }
+    false
+}
+
+pub fn Program.uses(p: Program, k: Kind) -> bool {
+    for f in p.funcs { if uses(f.body, k) { return true } }
+    false
+}
+
+/// Every shape as one line, for telling whether a chart still has the same pieces.
+priv fn pieces(list: Vec<Stmt>, texts: bool, mut out: Vec<str>) {
+    for s in list {
+        if s.kind == .Comment || s.kind == .Break { continue }
+        out.push(if texts { "${s.kind.word()}|${s.a}|${s.b}|${s.c}|${s.d}|${s.flag}" } else { s.kind.word() })
+        pieces(s.body, texts, mut out)
+        pieces(s.other, texts, mut out)
+    }
+}
+
+priv fn Program.pieces(p: Program, texts: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in p.funcs { pieces(f.body, texts, mut out) }
+    if texts { out.sort() }
+    out
+}
+
+/// A rule of the question the chart breaks, whatever it shows.
+pub fn Quest.broken(q: Quest, p: Program, lang: Speech) -> str {
+    let ar = lang == .Arabic
+    for k in q.needs {
+        if p.uses(k) { continue }
+        // Any loop does when a loop is asked for.
+        if (k == .While || k == .For || k == .Do) && (p.uses(.While) || p.uses(.For) || p.uses(.Do)) { continue }
+        return if ar { "المطلوب أن تستخدم شكل «${k.label(lang)}»." } else { "The task asks for a ${k.label(lang)} shape." }
+    }
+    for k in q.avoid { if p.uses(k) { return if ar { "المطلوب أن تحل بدون شكل «${k.label(lang)}»." } else { "The task asks you not to use a ${k.label(lang)} shape." } } }
+    let .Some(from) = q.given_chart(1) else { return "" }
+    if q.ask == .Complete && from.pieces(false) != p.pieces(false) { return if ar { "أكمل الفراغات فقط، بدون إضافة أشكال أو حذفها." } else { "Only fill the blanks. Don’t add or remove shapes." } }
+    if q.ask == .Order && from.pieces(true) != p.pieces(true) { return if ar { "رتّب الأشكال الموجودة فقط، بدون تغيير نصوصها أو عددها." } else { "Only reorder the shapes. Don’t change, add or remove any." } }
+    ""
+}
+
+/// The answer to a prediction, and what the student said.
+pub fn Quest.predicted(q: Quest, said: str, lang: Speech) -> Verdict {
+    let given = if q.trials.is_empty() { Vec.new<str>() } else { q.trials[0].given.clone() }
+    let text = if q.answer is .Some(p) { play(compile(p), given, lang).0 } else { "" }
+    let mine = numbers_in(said)
+    let real = numbers_in(text)
+    let same_numbers = !real.is_empty() && mine.len() == real.len()
+    if same_numbers { for i in 0..real.len() { if !near(mine[i], real[i]) { same_numbers = false } } }
+    // A list of numbers may be typed with any separator; words have to match.
+    let only_numbers = true
+    for c in text.chars() { let u: u32 = c; if letter(u) { only_numbers = false } }
+    let ok = if only_numbers { same_numbers } else { squeeze(said) == squeeze(text) }
+    Verdict { ok, given: std.text.join(given, if lang == .Arabic { "، " } else { ", " }), want: "", got: said.replace("\n", " ").trim() }
+}
+
+/// Marks a student's chart: the trials, then the question's own rules.
+pub fn Quest.mark(q: Quest, p: Program, code: Code, said: str, lang: Speech) -> Vec<Verdict> {
+    if q.ask == .Predict { return [q.predicted(said, lang)] }
+    let out = grade(code, q.trials, lang)
+    let why = q.broken(p, lang)
+    if !why.is_empty() { out.push(Verdict { ok: false, given: "", want: "", got: "", why }) }
+    out
+}
+
+pub fn all_good(list: Vec<Verdict>) -> bool {
+    for x in list { if !x.ok { return false } }
+    !list.is_empty()
+}

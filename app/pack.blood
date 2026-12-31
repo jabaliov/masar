@@ -1,0 +1,310 @@
+/// Sets of questions: what a `.masar` file holds, and how it's read and written.
+namespace masar
+
+/// What a question asks for: draw it, mend it, fill its blanks, put it in order, or say what it shows.
+@derive(Copy, Eq, Show)
+pub enum Ask { Build, Fix, Complete, Order, Predict }
+
+/// One trial: what gets typed in, and what must come out after the last answer.
+/// `nums` must be the last numbers shown, in order. `word` must appear and `never` must not; `|` separates spellings.
+@derive(Eq)
+pub struct Trial { given: Vec<str>, nums: Vec<f64> = [], word: str = "", never: str = "" }
+
+/// How a question or chart came to be. Shown to teachers, never to students.
+@derive(Eq)
+pub struct Origin {
+    /// `person`, `ai` (written through the MCP connection), `pasted`, or empty when unknown.
+    by: str = ""
+    tool: str = ""
+    at: u64 = 0
+    /// Changes a person made afterwards, and the seconds they spent on them.
+    edits: u64 = 0
+    secs: u64 = 0
+    reviewed: bool = false
+}
+
+fn unsaid() -> (str, str) { ("", "") }
+
+pub struct Quest {
+    /// Stays the same for good: saved charts and progress refer to it.
+    key: str
+    ask: Ask = .Build
+    title: (str, str)
+    task: (str, str)
+    /// From a nudge to nearly the answer.
+    hints: Vec<(str, str)> = []
+    /// Shown after a right answer.
+    after: (str, str) = unsaid()
+    trials: Vec<Trial> = []
+    /// The chart the student starts from.
+    start: Option<Program> = .None
+    answer: Option<Program> = .None
+    /// Shapes the answer must use, and must not.
+    needs: Vec<Kind> = []
+    avoid: Vec<Kind> = []
+    seconds: u64 = 0
+    /// Questions with the same group are versions of one question: a student gets one of them.
+    group: str = ""
+    /// Numbers that change from student to student, written `{name}` in any text.
+    vars: Vec<(str, i64, i64)> = []
+    topic: str = ""
+    origin: Origin = Origin {}
+}
+
+pub struct Pack {
+    key: str
+    title: (str, str)
+    goal: (str, str) = unsaid()
+    level: u64 = 1
+    /// Keys of the sets that come first.
+    after: Vec<str> = []
+    exam: bool = false
+    /// Time for the whole set; 0 for no limit.
+    seconds: u64 = 0
+    /// How many questions to draw; 0 for all.
+    pick: u64 = 0
+    shuffle: bool = false
+    /// Asks what the student's own chart shows, after a right answer.
+    follow_up: bool = false
+    author: str = ""
+    quests: Vec<Quest> = []
+    plan: str = ""
+    /// Written on this device, so it may be edited here.
+    mine: bool = false
+    origin: Origin = Origin {}
+}
+
+pub fn pick(both: (str, str), lang: Speech) -> str {
+    if lang == .Arabic { if both.0.is_empty() { both.1.clone() } else { both.0.clone() } }
+    else if both.1.is_empty() { both.0.clone() } else { both.1.clone() }
+}
+
+pub fn Pack.name(p: Pack, lang: Speech) -> str { pick(p.title, lang) }
+pub fn Quest.name(q: Quest, lang: Speech) -> str { pick(q.title, lang) }
+pub fn Quest.text(q: Quest, lang: Speech) -> str { pick(q.task, lang) }
+pub fn Quest.hint(q: Quest, i: u64, lang: Speech) -> str { pick(q.hints[i], lang) }
+
+pub fn Ask.label(k: Ask, lang: Speech) -> str {
+    match lang {
+        .Arabic => match k { .Build => "ارسم الحل", .Fix => "أصلح الخطأ", .Complete => "أكمل الناقص", .Order => "رتّب الأشكال", .Predict => "توقّع الناتج" }
+        .English => match k { .Build => "Draw it", .Fix => "Fix the bug", .Complete => "Fill the blanks", .Order => "Put it in order", .Predict => "Predict the output" }
+    }
+}
+
+pub fn Ask.word(k: Ask) -> str { match k { .Build => "build", .Fix => "fix", .Complete => "complete", .Order => "order", .Predict => "predict" } }
+
+pub fn Kind.word(k: Kind) -> str {
+    match k {
+        .Declare => "declare", .Assign => "set", .Input => "input", .Output => "output", .If => "if", .While => "while", .For => "for"
+        .Do => "repeat_while", .Call => "call", .Comment => "comment", .Break => "breakpoint"
+    }
+}
+
+/// Either a text, or one per language: `{"ar": "…", "en": "…"}`.
+priv fn both_from(j: J, key: str) -> (str, str) {
+    match j.get(key) {
+        .Some(.Text(s)) => if has_arabic(s) { (s, "") } else { ("", s) }
+        .Some(.Map(m)) => { let o: J = .Map(m); (o.text("ar"), o.text("en")) }
+        _ => ("", "")
+    }
+}
+
+priv fn both_to(b: (str, str)) -> J {
+    if b.0.is_empty() && !has_arabic(b.1) { return jt(b.1) }
+    if b.1.is_empty() && has_arabic(b.0) { return jt(b.0) }
+    .Map([("ar", jt(b.0)), ("en", jt(b.1))])
+}
+
+priv fn empty(b: (str, str)) -> bool { b.0.trim().is_empty() && b.1.trim().is_empty() }
+
+priv fn origin_from(j: J) -> Origin {
+    let o = j.clone()
+    match j.get("made") {
+        .Some(.Text(s)) => o = read_json(untuck(s) ?? "{}") catch { _ => return Origin {} }
+        .Some(m) => o = m
+        .None => return Origin {}
+    }
+    Origin { by: o.text("by"), tool: o.text("tool"), at: o.count("at"), edits: o.count("edits"), secs: o.count("seconds"), reviewed: o.yes("reviewed") }
+}
+
+priv fn origin_to(o: Origin) -> J {
+    .Map([("by", jt(o.by)), ("tool", jt(o.tool)), ("at", jn(o.at)), ("edits", jn(o.edits)), ("seconds", jn(o.secs)), ("reviewed", .Bool(o.reviewed))])
+}
+
+priv fn kinds_from(j: J, key: str, at: str) -> Vec<Kind> fails { Flaw } {
+    let out: Vec<Kind> = []
+    for w in j.texts(key) {
+        let hit = false
+        for k in KINDS { if k.word() == w { out.push(k); hit = true } }
+        if !hit { fail bad("$at.$key", "الشكل ${iso(w)} غير معروف.", "“$w” isn’t a shape. Use names such as if, for, while, call.") }
+    }
+    out
+}
+
+priv fn trial_from(j: J, at: str) -> Trial fails { Flaw } {
+    let t = Trial { given: j.texts("input"), word: j.text("word"), never: j.text("not") }
+    for n in j.texts("numbers") { t.nums.push(std.num.parse_f64(n) catch { _ => fail bad("$at.numbers", "الأرقام المتوقعة لازم تكون أرقاماً.", "Expected numbers must be numbers.") }) }
+    t
+}
+
+priv fn trial_to(t: Trial) -> J {
+    let m: Vec<(str, J)> = [("input", .List([jt(x) for x in t.given]))]
+    if !t.nums.is_empty() { m.push(("numbers", .List([jt(real_text(x)) for x in t.nums]))) }
+    if !t.word.is_empty() { m.push(("word", jt(t.word))) }
+    if !t.never.is_empty() { m.push(("not", jt(t.never))) }
+    .Map(m)
+}
+
+priv fn whole(j: J, at: str) -> i64 fails { Flaw } {
+    if j is .Num(n) { return std.num.parse_i64(n) catch { _ => fail bad(at, "المطلوب عدد صحيح.", "A whole number is needed.") } }
+    fail bad(at, "المطلوب عدد صحيح.", "A whole number is needed.")
+}
+
+pub fn quest_from(j: J, at: str) -> Quest fails { Flaw } {
+    let ask: Ask = match j.text("type") {
+        "" | "build" => .Build, "fix" => .Fix, "complete" => .Complete, "order" => .Order, "predict" => .Predict
+        _ => fail bad("$at.type", "نوع السؤال غير معروف.", "Unknown question type. Use build, fix, complete, order or predict.")
+    }
+    let q = Quest {
+        key: j.text("key"), ask, title: both_from(j, "title"), task: both_from(j, "task"), after: both_from(j, "explanation")
+        seconds: j.count("seconds"), group: j.text("group"), topic: j.text("topic"), origin: origin_from(j)
+        needs: kinds_from(j, "needs", at)?, avoid: kinds_from(j, "avoid", at)?
+    }
+    if empty(q.title) { fail bad("$at.title", "السؤال بلا عنوان.", "The question needs a title.") }
+    if empty(q.task) { fail bad("$at.task", "نص السؤال ناقص.", "The question needs a task: what the student should do.") }
+    for h in j.list("hints") { let m: J = .Map([("h", h.clone())]); q.hints.push(both_from(m, "h")) }
+    let tests = j.list("tests")
+    for i in 0..tests.len() { q.trials.push(trial_from(tests[i], "$at.tests[$i]")?) }
+    if j.get("start") is .Some(c) { q.start = .Some(chart_from(c, "$at.start")?) }
+    if j.get("answer") is .Some(c) { q.answer = .Some(chart_from(c, "$at.answer")?) }
+    if j.get("numbers") is .Some(.Map(m)) {
+        for p in m {
+            let ends = if p.1 is .List(l) { l } else { [] }
+            if ends.len() != 2 { fail bad("$at.numbers.${p.0}", "حدد أصغر رقم وأكبر رقم، مثل [2, 9].", "Give the smallest and largest value, such as [2, 9].") }
+            let lo = whole(ends[0], "$at.numbers.${p.0}")?
+            let hi = whole(ends[1], "$at.numbers.${p.0}")?
+            if hi < lo || hi > 1_000_000 || lo < -1_000_000 { fail bad("$at.numbers.${p.0}", "المدى غير صحيح.", "The range isn’t valid.") }
+            q.vars.push((p.0.clone(), lo, hi))
+        }
+    }
+    q
+}
+
+pub fn quest_to(q: Quest) -> J {
+    let m: Vec<(str, J)> = [("key", jt(q.key)), ("type", jt(q.ask.word())), ("title", both_to(q.title)), ("task", both_to(q.task))]
+    if !q.hints.is_empty() { m.push(("hints", .List([both_to(h) for h in q.hints]))) }
+    if !empty(q.after) { m.push(("explanation", both_to(q.after))) }
+    if !q.trials.is_empty() { m.push(("tests", .List([trial_to(t) for t in q.trials]))) }
+    if q.start is .Some(p) { m.push(("start", chart_to(p))) }
+    if q.answer is .Some(p) { m.push(("answer", chart_to(p))) }
+    if !q.needs.is_empty() { m.push(("needs", .List([jt(k.word()) for k in q.needs]))) }
+    if !q.avoid.is_empty() { m.push(("avoid", .List([jt(k.word()) for k in q.avoid]))) }
+    if q.seconds > 0 { m.push(("seconds", jn(q.seconds))) }
+    if !q.group.is_empty() { m.push(("group", jt(q.group))) }
+    if !q.topic.is_empty() { m.push(("topic", jt(q.topic))) }
+    if !q.vars.is_empty() {
+        let r: Vec<(str, J)> = []
+        for v in q.vars { r.push((v.0.clone(), .List([.Num("${v.1}"), .Num("${v.2}")]))) }
+        m.push(("numbers", .Map(r)))
+    }
+    if !q.origin.by.is_empty() { m.push(("made", jt(tuck(origin_to(q.origin).show())))) }
+    .Map(m)
+}
+
+/// A key safe to use as a file name.
+pub fn plain_key(s: str) -> bool {
+    if s.is_empty() || s.len() > 60 { return false }
+    for c in s.chars() { let u: u32 = c; if !((u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-') { return false } }
+    true
+}
+
+pub const FORMAT: u64 = 1
+const MOST_QUESTS: u64 = 100
+
+pub fn pack_from(j: J, at: str = "") -> Pack fails { Flaw } {
+    if !(j is .Map(_)) { fail bad(at, "المتوقع مجموعة أسئلة.", "A set of questions was expected.") }
+    if j.count("masar") > FORMAT { fail bad(at, "الملف من إصدار أحدث. حدّث مسار ثم افتحه.", "This file is from a newer Masar. Update Masar, then open it.") }
+    if !j.text("sealed").is_empty() {
+        let .Some(inner) = untuck(j.text("sealed")) else { fail bad(at, "ملف الاختبار تالف.", "The exam file is damaged.") }
+        let p = pack_from(read_json(inner)?, at)?
+        p.mine = j.yes("mine")
+        return p
+    }
+    let dot = if at.is_empty() { "" } else { "$at." }
+    let p = Pack {
+        key: j.text("key"), title: both_from(j, "title"), goal: both_from(j, "goal"), level: std.num.clamp(j.count("level"), 1, 10), after: j.texts("after")
+        exam: j.text("mode") == "exam", seconds: j.count("seconds"), pick: j.count("pick"), shuffle: j.yes("shuffle"), follow_up: j.yes("follow_up")
+        author: j.text("author"), plan: j.text("plan"), mine: j.yes("mine"), origin: origin_from(j)
+    }
+    if !plain_key(p.key) { fail bad("${dot}key", "الاسم المميز للمجموعة يقبل حروفاً إنجليزية صغيرة وأرقاماً وشرطات فقط، مثل loops-1.", "The key may only have lowercase letters, digits and hyphens, such as loops-1.") }
+    if empty(p.title) { fail bad("${dot}title", "المجموعة بلا عنوان.", "The set needs a title.") }
+    let list = j.list("questions")
+    if list.is_empty() { fail bad("${dot}questions", "المجموعة بلا أسئلة.", "The set has no questions.") }
+    if list.len() > MOST_QUESTS { fail bad("${dot}questions", "الحد الأعلى 100 سؤال.", "A set can have 100 questions at most.") }
+    let keys: Vec<str> = []
+    for i in 0..list.len() {
+        let q = quest_from(list[i], "${dot}questions[$i]")?
+        if q.key.is_empty() { q.key = "${p.key}-${i + 1}" }
+        if !plain_key(q.key) { fail bad("${dot}questions[$i].key", "الاسم المميز غير صالح.", "The key may only have lowercase letters, digits and hyphens.") }
+        if keys.contains(q.key) { fail bad("${dot}questions[$i].key", "الاسم المميز مكرر.", "Two questions have the same key.") }
+        keys.push(q.key.clone())
+        p.quests.push(q)
+    }
+    p
+}
+
+pub fn pack_to(p: Pack) -> J {
+    let m: Vec<(str, J)> = [("masar", jn(FORMAT)), ("kind", jt("pack")), ("key", jt(p.key)), ("title", both_to(p.title))]
+    if !empty(p.goal) { m.push(("goal", both_to(p.goal))) }
+    m.push(("level", jn(p.level)))
+    if !p.after.is_empty() { m.push(("after", .List([jt(x) for x in p.after]))) }
+    m.push(("mode", jt(if p.exam { "exam" } else { "practice" })))
+    if p.seconds > 0 { m.push(("seconds", jn(p.seconds))) }
+    if p.pick > 0 { m.push(("pick", jn(p.pick))) }
+    if p.shuffle { m.push(("shuffle", .Bool(true))) }
+    if p.follow_up { m.push(("follow_up", .Bool(true))) }
+    if !p.author.is_empty() { m.push(("author", jt(p.author))) }
+    if p.mine { m.push(("mine", .Bool(true))) }
+    if !p.plan.is_empty() { m.push(("plan", jt(p.plan))) }
+    if !p.origin.by.is_empty() { m.push(("made", jt(tuck(origin_to(p.origin).show())))) }
+    m.push(("questions", .List([quest_to(q) for q in p.quests])))
+    .Map(m)
+}
+
+/// The file for a set. An exam's questions and answers are packed away, so opening the file as text doesn't give them away.
+pub fn pack_file(p: Pack, sharing: bool) -> str {
+    let j = pack_to(Pack { mine: p.mine && !sharing, ..p.clone() })
+    if !p.exam { return j.show() }
+    let m: Vec<(str, J)> = [("masar", jn(FORMAT)), ("kind", jt("pack")), ("key", jt(p.key)), ("title", both_to(p.title)), ("mode", jt("exam"))]
+    if p.mine && !sharing { m.push(("mine", .Bool(true))) }
+    m.push(("sealed", jt(tuck(j.show()))))
+    let out: J = .Map(m)
+    out.show()
+}
+
+/// Everything a `.masar` file can be.
+pub enum Doc { Chart(Program), Packs { title: str, list: Vec<Pack> } }
+
+pub fn doc_from(text: str) -> Doc fails { Flaw } {
+    let j = read_json(text)?
+    match j.text("kind") {
+        "chart" => .Chart(chart_from(j, "chart")?)
+        "plan" => {
+            let out: Vec<Pack> = []
+            let list = j.list("sets")
+            if list.is_empty() { fail bad("sets", "الخطة فارغة.", "The plan has no sets.") }
+            for i in 0..list.len() { out.push(pack_from(list[i], "sets[$i]")?) }
+            .Packs { title: j.text("title"), list: out }
+        }
+        "result" => fail bad("", "هذا ملف نتيجة طالب، وليس مجموعة أسئلة.", "This is a student’s result, not a set of questions.")
+        _ => { let p = pack_from(j)?; .Packs { title: p.name(.English), list: [p] } }
+    }
+}
+
+pub fn chart_file(p: Program) -> str {
+    let m: Vec<(str, J)> = [("masar", jn(FORMAT)), ("kind", jt("chart"))]
+    let j = chart_to(p)
+    match j { .Map(rest) => for x in rest { m.push((x.0.clone(), x.1.clone())) }, _ => m.push(("main", j)) }
+    let all: J = .Map(m)
+    all.show()
+}

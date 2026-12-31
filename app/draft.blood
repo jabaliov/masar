@@ -1,0 +1,271 @@
+/// Writing and changing sets of questions inside Masar.
+namespace masar
+
+@derive(Copy, Eq, Show)
+pub enum Edit { New, Edit(u64), Share(u64), Remove(u64), Exam(bool), Shuffle, FollowUp, Before, Quest(u64), AddQuest, DropQuest, MoveQuest(bool), Ask(Ask), UseAnswer, UseStart, LoadAnswer, PlantBug, AddTest, DropTest(u64), AddHint, Need(Kind), Check, Close, Save, Discard }
+
+/// Digits only, in either alphabet.
+priv fn whole_of(s: str, most: u64) -> u64 { std.num.min(std.num.parse_u64(plain_digits(s).trim()) catch { _ => 0 }, most) }
+
+priv fn App.put_words(a: App, old: (str, str), s: str) -> (str, str) {
+    // With one language only, the text belongs to whichever is being written.
+    if old.1.is_empty() || old.0.is_empty() { return if has_arabic(s) || (s.is_empty() && a.lang == .Arabic) { (s.clone(), "") } else { ("", s.clone()) } }
+    if a.lang == .Arabic { (s.clone(), old.1.clone()) } else { (old.0.clone(), s.clone()) }
+}
+
+priv fn parts(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in s.replace("،", ",").split(",") { if !x.trim().is_empty() { out.push(x.trim()) } }
+    out
+}
+
+/// Typing in the exercise screens.
+pub fn App.fill_in(mut a: App, e: Entry, s: str) {
+    match e {
+        .Guess => { a.guess = s.clone(); return }
+        .Wish => { a.wish = s.clone(); return }
+        .Who => { a.who = s.clone(); return }
+        .Said | .Own => {
+            let .Some(x) = std.mem.replace(mut a.sit, .None) else { return }
+            let old: u64 = 0
+            if e == .Said { if x.at < x.works.len() { old = x.works[x.at].said.len(); x.works[x.at].said = s.clone() } }
+            else if x.own is .Some(o) { x.own = .Some(Own { said: s.clone(), ..o.clone() }) }
+            a.sit = .Some(x)
+            a.verdicts.clear()
+            if e == .Said { a.beat(if s.len() > old + 6 { .Insert } else { .Type }, if s.len() > old { s.len() - old } else { 1 }) }
+            return
+        }
+        _ => {}
+    }
+    let .Some(d) = std.mem.replace(mut a.draft, .None) else { return }
+    a.touch_draft()
+    match e {
+        .SetTitle => d.title = a.put_words(d.title, s)
+        .SetGoal => d.goal = a.put_words(d.goal, s)
+        .SetTime => d.seconds = whole_of(s, 600) * 60
+        .SetPick => d.pick = whole_of(s, 100)
+        .SetLevel => d.level = whole_of(s, 10)
+        .SetPlan => d.plan = s.clone()
+        _ => if a.draft_at < d.quests.len() {
+            let q = d.quests[a.draft_at].clone()
+            q.origin.edits += 1
+            match e {
+                .Title => q.title = a.put_words(q.title, s)
+                .Task => q.task = a.put_words(q.task, s)
+                .After => q.after = a.put_words(q.after, s)
+                .Time => q.seconds = whole_of(s, 7200)
+                .Topic => q.topic = s.clone()
+                .Group => q.group = s.clone()
+                .Hint(i) => if i < q.hints.len() { q.hints[i] = a.put_words(q.hints[i], s) }
+                .In(i) => if i < q.trials.len() { a.raw = .Some((e, s.clone())); q.trials[i].given = parts(s) }
+                .Out(i) => if i < q.trials.len() {
+                    a.raw = .Some((e, s.clone()))
+                    q.trials[i].nums = []
+                    q.trials[i].word = ""
+                    let letters = false
+                    for c in s.chars() { let u: u32 = c; if letter(u) { letters = true } }
+                    if letters { q.trials[i].word = s.clone() } else { for x in parts(s) { q.trials[i].nums.push(std.num.parse_f64(plain_digits(x)) catch { _ => continue }) } }
+                }
+                _ => {}
+            }
+            d.quests[a.draft_at] = q
+        }
+    }
+    a.draft = .Some(d)
+}
+
+/// What a field shows: exactly what was typed last, while it's still being typed.
+pub fn App.typed_in(a: App, s: Blank) -> str {
+    if a.raw is .Some(r) { if s.slot == .Form(r.0) { return r.1.clone() } }
+    s.value.clone()
+}
+
+priv fn App.touch_draft(mut a: App) { a.checked = false; a.flaws.clear(); a.sure = false; a.raw = .None }
+
+priv fn App.unused_key(a: App, base: str) -> str {
+    let n: u64 = 1
+    while true {
+        let key = "$base-$n"
+        if !(a.library.any { p => p.key == key }) { return key }
+        n += 1
+    }
+    ""
+}
+
+/// Accepts a set: checks every question, then adds it, replacing an older one with the same key.
+pub fn App.accept(mut a: App, p: Pack) -> bool {
+    a.flaws = p.flaws()
+    if !a.flaws.is_empty() { return false }
+    let at = a.library.len()
+    for i in 0..a.library.len() { if a.library[i].key == p.key { at = i } }
+    if at < a.library.len() { a.library[at] = p.clone() } else { a.library.push(p.clone()) }
+    a.outbox.push(Parcel { to: .Set, name: p.key.clone(), text: pack_file(p, false) })
+    a.shelf = at
+    true
+}
+
+/// Opens a `.masar` file: a chart, or sets to add to the list.
+pub fn App.take_file(mut a: App, text: str, path: str) {
+    let doc = doc_from(text) catch { f => { a.notice = f.show(a.lang); return } }
+    match doc {
+        .Chart(p) => a.open(p.clone(), path)
+        .Packs { list, .. } => {
+            for p in list {
+                if built_in(p.key) { continue }
+                if !a.accept(p) { a.notice = a.say("في الملف سؤال لا يعمل، فلم يُضف. ${a.flaws[0].show(a.lang)}", "A question in this file doesn’t work, so it wasn’t added. ${a.flaws[0].show(a.lang)}"); a.flaws.clear(); return }
+            }
+            a.sheet = if list.len() == 1 { .Set } else { .Exercises }
+        }
+    }
+}
+
+/// A reply copied from an AI chat.
+pub fn App.paste_set(mut a: App, text: str) {
+    let doc = doc_from(text) catch { f => { a.flaws = [f]; return } }
+    let list = match doc { .Packs { list, .. } => list, .Chart(_) => { a.flaws = [flaw("", "هذا مخطط، وليس مجموعة أسئلة.", "This is a chart, not a set of questions.")]; return } }
+    for one in list {
+        let p = one.clone()
+        if built_in(p.key) { p.key = a.unused_key(p.key) }
+        p.mine = true
+        p.origin = Origin { by: "pasted", at: a.now }
+        for i in 0..p.quests.len() { p.quests[i].origin = Origin { by: "pasted", at: a.now } }
+        if !a.accept(p) { return }
+    }
+    a.sheet = .Set
+    a.wish = ""
+}
+
+pub fn built_in(key: str) -> bool { key == "first-steps" || key == "read-and-fix" }
+
+priv fn blank_quest(key: str) -> Quest { Quest { key: key.clone(), title: ("", ""), task: ("", ""), trials: [Trial { given: [] }], origin: Origin { by: "person" } } }
+
+pub fn App.draft_edit(mut a: App, e: Edit, mut cmds: ui.Cmds<Msg>) {
+    let sure = a.sure
+    match e {
+        .New => {
+            if a.draft is .None { a.draft = .Some(Pack { key: a.unused_key("set"), title: ("", ""), mine: true, author: a.who.clone(), origin: Origin { by: "person", at: a.now }, quests: [] }); a.draft_ms = 0 }
+            a.touch_draft()
+            a.sheet = .DraftSet
+            return
+        }
+        .Edit(i) => {
+            if i >= a.library.len() { return }
+            if a.draft is .Some(d) { if d.key != a.library[i].key { a.notice = a.say("احفظ التعديل المفتوح أو تجاهله أولاً.", "Save or discard the set you’re editing first."); a.sheet = .DraftSet; return } }
+            else {
+                let p = a.library[i].clone()
+                if built_in(p.key) { p.key = a.unused_key("set"); p.author = "" }
+                p.mine = true
+                a.draft = .Some(p)
+                a.draft_ms = 0
+            }
+            a.touch_draft()
+            a.sheet = .DraftSet
+            return
+        }
+        .Share(i) => {
+            if i >= a.library.len() { return }
+            a.gift = .Some((a.library[i].name(a.lang), pack_file(a.library[i], true)))
+            a.want = .Give
+            return
+        }
+        .Remove(i) => {
+            if i >= a.library.len() { return }
+            if !sure { a.sure = true; return }
+            a.outbox.push(Parcel { to: .Drop, name: a.library[i].key.clone(), text: "" })
+            let _ = a.library.remove(i) catch { NotFound => return }
+            a.sure = false
+            a.sheet = .Exercises
+            return
+        }
+        .Discard => {
+            if !sure { a.sure = true; return }
+            a.draft = .None
+            a.touch_draft()
+            a.sheet = .Exercises
+            return
+        }
+        _ => {}
+    }
+    let .Some(d) = a.draft.clone() else { return }
+    if e != .Check && e != .Save && e != .Close { a.touch_draft() }
+    let i = a.draft_at
+    let has = i < d.quests.len()
+    match e {
+        .Exam(on) => d.exam = on
+        .Shuffle => d.shuffle = !d.shuffle
+        .FollowUp => d.follow_up = !d.follow_up
+        .Before => {
+            // Goes round the other sets, then none.
+            let keys: Vec<str> = [p.key.clone() for p in a.library if p.key != d.key && !p.exam]
+            let at: u64 = 0
+            if !d.after.is_empty() { for k in 0..keys.len() { if keys[k] == d.after[0] { at = k + 1 } } }
+            d.after = if at < keys.len() { [keys[at].clone()] } else { [] }
+        }
+        .Quest(k) => { a.draft_at = k; a.sheet = .DraftQuest }
+        .AddQuest => {
+            let n = d.quests.len() + 1
+            while (d.quests.any { q => q.key == "${d.key}-$n" }) { n += 1 }
+            d.quests.push(blank_quest("${d.key}-$n"))
+            a.draft_at = d.quests.len() - 1
+            a.sheet = .DraftQuest
+        }
+        .Close => { a.sheet = .DraftSet; a.raw = .None }
+        .Check => {
+            let all = d.flaws()
+            a.checked = true
+            a.flaws = all
+            if has && a.sheet == .DraftQuest { a.strong = d.quests[i].ready(1).strength() }
+            if d.quests.is_empty() { a.flaws = [flaw("questions", "أضف سؤالاً واحداً على الأقل.", "Add at least one question.")] }
+            return
+        }
+        .Save => {
+            if d.name(a.lang).trim().is_empty() { a.notice = a.say("اكتب عنوان المجموعة أولاً.", "Give the set a title first."); return }
+            if d.quests.is_empty() { a.notice = a.say("أضف سؤالاً واحداً على الأقل.", "Add at least one question."); return }
+            for k in 0..d.quests.len() { if d.quests[k].name(a.lang).trim().is_empty() || d.quests[k].text(a.lang).trim().is_empty() { a.notice = a.say("السؤال ${k + 1} ينقصه العنوان أو المطلوب.", "Question ${k + 1} needs a title and a task."); return } }
+            // The time spent is shared out between the questions a person touched.
+            let touched: u64 = 0
+            for q in d.quests { if q.origin.edits > 0 { touched += 1 } }
+            for k in 0..d.quests.len() { if d.quests[k].origin.edits > 0 { d.quests[k].origin.secs += a.draft_ms / 1000 / touched; d.quests[k].origin.reviewed = true } }
+            d.origin.edits += 1
+            d.origin.secs += a.draft_ms / 1000
+            d.origin.reviewed = true
+            if !a.accept(d) { a.checked = true; a.notice = a.say("بعض الأسئلة لا تعمل بعد. افتح السؤال لترى السبب.", "Some questions don’t work yet. Open one to see why."); return }
+            a.draft = .None
+            a.sheet = .Set
+            return
+        }
+        _ => if has {
+            let q = d.quests[i].clone()
+            q.origin.edits += 1
+            let bare = Program { title: "", author: "", about: "", ..a.program.clone() }
+            match e {
+                .Ask(k) => q.ask = k
+                .UseAnswer => q.answer = .Some(bare)
+                .UseStart => q.start = .Some(bare)
+                .LoadAnswer => if q.answer is .Some(p) { a.leave_for = .Some(p.clone()); a.draft = .Some(d); update(mut a, .Ask(.Draft), mut cmds); return }
+                .PlantBug => {
+                    if q.with_bug(a.now) is .Some(b) { q.start = b.start; a.notice = a.say("زُرع خطأ تكشفه الاختبارات.", "Planted a bug that the tests catch.") }
+                    else { a.notice = a.say("لم أجد خطأ مناسباً. تأكد من الحل والاختبارات.", "No suitable bug found. Check the answer and the tests.") }
+                }
+                .AddTest => q.trials.push(Trial { given: [] })
+                .DropTest(k) => { let _ = q.trials.remove(k) catch { NotFound => return } }
+                .AddHint => q.hints.push(("", ""))
+                .Need(k) => {
+                    if k == .For && (q.needs.contains(.For) || q.needs.contains(.While)) { q.needs = [x for x in q.needs if x != .For && x != .While && x != .Do] }
+                    else if q.needs.contains(k) { q.needs = [x for x in q.needs if x != k] }
+                    else { q.needs.push(k) }
+                }
+                .DropQuest => { let _ = d.quests.remove(i) catch { NotFound => return }; a.sheet = .DraftSet; a.draft = .Some(d); return }
+                .MoveQuest(down) => {
+                    let to = if down { i + 1 } else if i > 0 { i - 1 } else { i }
+                    if to < d.quests.len() && to != i { d.quests.swap(i, to); a.draft_at = to }
+                    a.draft = .Some(d)
+                    return
+                }
+                _ => {}
+            }
+            d.quests[i] = q
+        }
+    }
+    a.draft = .Some(d)
+}

@@ -1,0 +1,458 @@
+/// Solving a set of questions: which one is open, the clock, and a record of how each answer came about.
+namespace masar
+
+/// One thing the student did: when, in milliseconds from opening the question, what, and how much.
+@derive(Copy, Eq)
+pub struct Beat { at: u64, what: Mark, n: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Mark { Add, Type, Insert, Delete, Paste, Foreign, Move, Undo, Redo, Run, Step, Check, Hint, Stuck, Away }
+
+priv fn Mark.letter(m: Mark) -> str {
+    match m {
+        .Add => "a", .Type => "e", .Insert => "t", .Delete => "d", .Paste => "p", .Foreign => "x", .Move => "m", .Undo => "u", .Redo => "r"
+        .Run => "g", .Step => "s", .Check => "k", .Hint => "h", .Stuck => "q", .Away => "o"
+    }
+}
+
+pub struct Work {
+    quest: Quest
+    chart: Option<Program> = .None
+    said: str = ""
+    ok: bool = false
+    done: bool = false
+    tries: u64 = 0
+    hints: u64 = 0
+    stuck: u64 = 0
+    /// Milliseconds with something happening, without, and before the first change.
+    active: u64 = 0
+    idle: u64 = 0
+    first: u64 = 0
+    beats: Vec<Beat> = []
+    /// Whether the student could say what their own chart does.
+    own: Option<bool> = .None
+    /// The last thing that went wrong, for making the next level.
+    miss: str = ""
+}
+
+/// "What does your own chart show for these values?"
+pub struct Own { given: Vec<str>, said: str = "", chart: Program }
+
+pub struct Sitting {
+    pack: Pack
+    works: Vec<Work>
+    at: u64 = 0
+    seed: u64 = 1
+    began: u64 = 0
+    ended: u64 = 0
+    /// Milliseconds left for the whole set and for this question, when they're timed.
+    left: Option<u64> = .None
+    turn: Option<u64> = .None
+    extra: u64 = 0
+    over: bool = false
+    own: Option<Own> = .None
+    /// How many times this exam was started on this device, this one included.
+    start_no: u64 = 1
+}
+
+/// One finished question, kept for progress and for choosing what to learn next.
+pub struct Attempt { set: str, key: str, title: str, topic: str = "", ok: bool = false, tries: u64 = 0, hints: u64 = 0, stuck: u64 = 0, secs: u64 = 0, at: u64 = 0, miss: str = "" }
+
+/// Something to keep on disk (or in the browser).
+@derive(Copy, Eq, Show)
+pub enum Place { Set, Result, Progress, Drop }
+pub struct Parcel { to: Place, name: str, text: str }
+
+const MOST_BEATS: u64 = 3000
+/// Without a change for this long, the student is counted as thinking or away.
+const QUIET_AFTER: u64 = 60_000
+
+pub fn Quest.mark_of(q: Quest, pack: str, seed: u64) -> str { "masar-lesson:$pack/${q.key}#$seed" }
+
+/// The set, question and seed a saved chart belongs to. Older files only name the question.
+pub fn quest_of(p: Program, library: Vec<Pack>) -> Option<(u64, u64, u64)> {
+    if !p.about.starts_with("masar-lesson:") { return .None }
+    let rest = p.about[13..].clone()
+    let seed: u64 = 1
+    let cut = rest.find("#") catch { NotFound => rest.len() }
+    if cut < rest.len() { seed = std.num.parse_u64(rest[cut + 1..]) catch { _ => 1 }; rest = rest[..cut].clone() }
+    let set = "first-steps"
+    let slash = rest.find("/") catch { NotFound => rest.len() }
+    if slash < rest.len() { set = rest[..slash].clone(); rest = rest[slash + 1..].clone() }
+    for i in 0..library.len() {
+        if library[i].key != set { continue }
+        for k in 0..library[i].quests.len() { if library[i].quests[k].key == rest { return .Some((i, k, seed)) } }
+    }
+    .None
+}
+
+/// The chart a question opens with.
+pub fn Quest.begin(q: Quest, pack: str, seed: u64, lang: Speech) -> Program {
+    let p = q.given_chart(seed) ?? Program.blank()
+    p.title = q.name(lang)
+    p.about = q.mark_of(pack, seed)
+    p
+}
+
+pub fn App.work(a: App) -> Option<Work> {
+    let .Some(s) = a.sit else { return .None }
+    if s.over || s.at >= s.works.len() { return .None }
+    .Some(s.works[s.at].clone())
+}
+
+pub fn App.examining(a: App) -> bool { if a.sit is .Some(s) { s.pack.exam && !s.over } else { false } }
+
+/// Running is off while the question is what a chart will show.
+pub fn App.sealed(a: App) -> bool {
+    let .Some(s) = a.sit else { return false }
+    if s.over || s.at >= s.works.len() { return false }
+    s.own is .Some(_) || (s.works[s.at].quest.ask == .Predict && !s.works[s.at].done)
+}
+
+/// Adds to the record of the open question.
+pub fn App.beat(mut a: App, what: Mark, n: u64 = 1) {
+    let now = a.now
+    a.touched = now
+    let .Some(s) = std.mem.replace(mut a.sit, .None) else { return }
+    defer a.sit = .Some(s)
+    if s.over || s.at >= s.works.len() || s.works[s.at].done { return }
+    let i = s.at
+    let at = s.works[i].active + s.works[i].idle
+    if s.works[i].first == 0 && (what == .Add || what == .Type || what == .Insert || what == .Paste || what == .Foreign || what == .Move || what == .Delete) { s.works[i].first = std.num.max(at, 1) }
+    let n0 = s.works[i].beats.len()
+    // Typing in one place and stepping are one long action each.
+    if n0 > 0 && (what == .Type || what == .Step) && s.works[i].beats[n0 - 1].what == what && a.typing is .Some(_) { s.works[i].beats[n0 - 1].n += n; return }
+    if n0 < MOST_BEATS { s.works[i].beats.push(Beat { at, what, n }) }
+}
+
+/// Moves the clocks on to `now`, in milliseconds. Whoever owns the window calls this often.
+pub fn App.clock(mut a: App, now: u64, mut cmds: ui.Cmds<Msg>) {
+    let gap = if a.now == 0 || now < a.now { 0 } else { now - a.now }
+    a.now = now
+    if a.draft is .Some(_) && (a.sheet == .DraftSet || a.sheet == .DraftQuest) && gap < QUIET_AFTER { a.draft_ms += gap }
+    let busy = now < a.touched + QUIET_AFTER && !a.away
+    let up = false
+    let whole = false
+    {
+        let .Some(s) = std.mem.replace(mut a.sit, .None) else { return }
+        if !s.over && s.at < s.works.len() {
+            if busy { s.works[s.at].active += gap } else { s.works[s.at].idle += gap }
+            if s.left is .Some(t) { s.left = .Some(if t > gap { t - gap } else { 0 }); whole = t <= gap }
+            if s.turn is .Some(t) { s.turn = .Some(if t > gap { t - gap } else { 0 }); up = t <= gap }
+        }
+        a.sit = .Some(s)
+    }
+    if whole { a.finish(mut cmds) } else if up { a.hand(true, mut cmds) }
+}
+
+/// Opens a set at one question.
+pub fn App.sit_down(mut a: App, pack: u64, at: u64, seed: u64, lone: bool = false) {
+    if pack >= a.library.len() { return }
+    let p = a.library[pack].clone()
+    let quests = if p.exam { p.deal(seed) } else { [q.ready(seed) for q in p.quests] }
+    if quests.is_empty() { return }
+    let s = Sitting { works: [Work { quest: q.clone() } for q in quests], at: if at < quests.len() { at } else { 0 }, seed, began: a.now, extra: a.extra, pack: p }
+    if s.pack.exam {
+        if s.pack.seconds > 0 { s.left = .Some(stretch(s.pack.seconds, a.extra)) }
+        for x in a.history { if x.set == s.pack.key && x.key.is_empty() { s.start_no += 1 } }
+        a.history.push(Attempt { set: s.pack.key.clone(), key: "", title: "", at: a.now })
+        a.keep_progress()
+    }
+    a.sit = .Some(s)
+    a.sheet = .None
+    if lone { a.fresh_turn() } else { a.open_work() }
+}
+
+priv fn stretch(secs: u64, extra: u64) -> u64 { secs * 10 * (100 + extra) }
+
+/// Starts the clock of the question now open.
+pub fn App.fresh_turn(mut a: App) {
+    a.touched = a.now
+    let .Some(s) = std.mem.replace(mut a.sit, .None) else { return }
+    s.own = .None
+    s.turn = if s.pack.exam && s.works[s.at].quest.seconds > 0 { .Some(stretch(s.works[s.at].quest.seconds, s.extra)) } else { .None }
+    a.sit = .Some(s)
+}
+
+/// Puts the open question's chart in the window.
+pub fn App.open_work(mut a: App) {
+    let .Some(s) = a.sit.clone() else { return }
+    let q = s.works[s.at].quest.clone()
+    a.show_document(q.begin(s.pack.key, s.seed, a.lang), "")
+    a.sel = if q.given_chart(s.seed) is .None { .Place(Gap {}) } else { .Function }
+    a.fresh_turn()
+}
+
+/// Whether the question is solved for good.
+pub fn App.is_solved(a: App, pack: Pack, q: Quest) -> bool { a.solved.contains(solved_name(pack, q)) }
+
+priv fn solved_name(p: Pack, q: Quest) -> str { if p.key == "first-steps" { q.key.clone() } else { "${p.key}/${q.key}" } }
+
+pub fn App.solved_in(a: App, p: Pack) -> u64 {
+    let n: u64 = 0
+    for q in p.quests { if a.is_solved(p, q) { n += 1 } }
+    n
+}
+
+/// A set is mastered once four in five of its questions are solved.
+pub fn App.mastered(a: App, p: Pack) -> bool { a.solved_in(p) * 5 >= p.quests.len() * 4 }
+
+pub fn App.log_work(mut a: App, s: Sitting, w: Work) {
+    a.history.push(Attempt {
+        set: s.pack.key.clone(), key: w.quest.key.clone(), title: pick(w.quest.title, .English), topic: w.quest.topic.clone(), ok: w.ok, tries: w.tries, hints: w.hints
+        stuck: w.stuck, secs: (w.active + w.idle) / 1000, at: a.now, miss: w.miss.clone()
+    })
+    while a.history.len() > 400 { let _ = a.history.remove(0) catch { NotFound => return } }
+    a.keep_progress()
+}
+
+pub fn App.keep_progress(mut a: App) { a.outbox.push(Parcel { to: .Progress, name: "progress", text: progress_to(a.history) }) }
+
+/// Marks the open question without moving on.
+pub fn App.check(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    let .Some(s) = a.sit.clone() else { return }
+    if s.over || s.pack.exam { return }
+    let w = s.works[s.at].clone()
+    if w.quest.ask != .Predict && !a.code.issues.is_empty() {
+        let _ = a.begin()
+        a.notice = a.say("أصلح الأشكال الحمراء أولاً.", "Fix the shapes in red first.")
+        cmds.after(std.time.millis(3500), .Dismiss)
+        return
+    }
+    if w.quest.ask == .Predict && w.said.trim().is_empty() { return }
+    a.verdicts = w.quest.mark(a.program, a.code, w.said, a.lang)
+    let good: u64 = 0
+    for x in a.verdicts { if x.ok { good += 1 } }
+    a.beat(.Check, good)
+    let passed = a.passed()
+    let miss = if passed { w.miss.clone() } else { missed(w.quest.mark(a.program, a.code, w.said, .English)) }
+    let .Some(now) = std.mem.replace(mut a.sit, .None) else { return }
+    now.works[now.at].tries += 1
+    now.works[now.at].miss = miss
+    let fresh = passed && !now.works[now.at].done
+    if fresh {
+        now.works[now.at].ok = true
+        now.works[now.at].done = true
+        now.works[now.at].chart = .Some(a.program.clone())
+        if now.pack.follow_up { now.own = question_own(now.works[now.at], now.seed) }
+    }
+    let w2 = now.works[now.at].clone()
+    let copy = now.clone()
+    a.sit = .Some(now)
+    if !fresh { return }
+    let name = solved_name(copy.pack, w2.quest)
+    if !a.solved.contains(name) { a.solved.push(name) }
+    a.log_work(copy, w2)
+    let file = "${copy.pack.key}-${w2.quest.key}-${a.now}"
+    let one = Sitting { works: [w2], at: 0, ended: a.now, over: true, ..copy }
+    a.outbox.push(Parcel { to: .Result, name: file, text: result_file(one, a.who) })
+}
+
+/// What went wrong first, for the record.
+priv fn missed(list: Vec<Verdict>) -> str {
+    for x in list { if !x.ok { return if x.why.is_empty() { "input ${x.given}: expected ${x.want}, showed ${short(x.got)}" } else { "input ${x.given}: ${x.why}" } } }
+    ""
+}
+
+/// A value to try on the student's own chart, that it finishes with.
+priv fn question_own(w: Work, seed: u64) -> Option<Own> {
+    if w.quest.ask == .Predict || w.quest.trials.is_empty() { return .None }
+    let p = w.chart.clone()?
+    let d = Dice.new(seed ^ 77)
+    let t = w.quest.trials[d.next(w.quest.trials.len())].clone()
+    let (text, why) = play(compile(p), t.given, .English)
+    if !why.is_empty() || text.is_empty() || text.len() > 200 { return .None }
+    .Some(Own { given: t.given.clone(), chart: p })
+}
+
+/// Hands in the open question of an exam and moves on.
+pub fn App.hand(mut a: App, late: bool, mut cmds: ui.Cmds<Msg>) {
+    let .Some(s) = std.mem.replace(mut a.sit, .None) else { return }
+    if s.over || s.at >= s.works.len() { a.sit = .Some(s); return }
+    let i = s.at
+    if s.own is .Some(o) {
+        let q = Quest { key: "own", title: ("", ""), task: ("", ""), ask: .Predict, answer: .Some(o.chart.clone()), trials: [Trial { given: o.given.clone() }] }
+        s.works[i].own = .Some(q.predicted(o.said, a.lang).ok)
+        s.own = .None
+    } else if !s.works[i].done {
+        s.works[i].chart = .Some(a.program.clone())
+        s.works[i].tries += 1
+        let whole = s.works[i].quest.ask == .Predict || a.code.issues.is_empty()
+        let got = if whole { s.works[i].quest.mark(a.program, a.code, s.works[i].said, .English) } else { [] }
+        s.works[i].ok = all_good(got)
+        s.works[i].miss = missed(got)
+        s.works[i].done = true
+        if s.pack.follow_up && s.works[i].ok && !late { s.own = question_own(s.works[i], s.seed) }
+        let copy = s.clone()
+        let w = s.works[i].clone()
+        if s.own is .Some(_) { s.turn = .None }
+        a.sit = .Some(s)
+        a.log_work(copy, w)
+        if w.ok { let name = solved_name(copy.pack, w.quest); if !a.solved.contains(name) { a.solved.push(name) } }
+        s = std.mem.replace(mut a.sit, .None) ?? copy
+        if s.own is .Some(_) { a.sit = .Some(s); a.halt(); return }
+    }
+    if s.at + 1 >= s.works.len() { a.sit = .Some(s); a.finish(mut cmds); return }
+    s.at += 1
+    a.sit = .Some(s)
+    a.open_work()
+    cmds.focus(plane_id())
+}
+
+/// Ends the exam: marks what's open, keeps the result and shows it.
+pub fn App.finish(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    let .Some(s) = std.mem.replace(mut a.sit, .None) else { return }
+    if s.over || !s.pack.exam { a.sit = .Some(s); return }
+    let i = s.at
+    if i < s.works.len() && !s.works[i].done {
+        s.works[i].chart = .Some(a.program.clone())
+        s.works[i].ok = (s.works[i].quest.ask == .Predict || a.code.issues.is_empty()) && all_good(s.works[i].quest.mark(a.program, a.code, s.works[i].said, .English))
+        s.works[i].done = true
+        a.log_work(s, s.works[i])
+    }
+    s.over = true
+    s.ended = a.now
+    s.own = .None
+    a.outbox.push(Parcel { to: .Result, name: "${s.pack.key}-${a.now}", text: result_file(s, a.who) })
+    a.sit = .Some(s)
+    a.halt()
+    a.asking = .None
+    a.ring = .None
+    a.dirty = false
+    a.sheet = .Result
+    a.row = 0
+    let ids = a.sheet_choices()
+    if !ids.is_empty() { cmds.focus(ids[0]) }
+}
+
+/// Goes to the next question of a set being practised, or back to the list after the last.
+pub fn App.next_quest(mut a: App) {
+    let .Some(s) = std.mem.replace(mut a.sit, .None) else { return }
+    if s.pack.exam || s.over { a.sit = .Some(s); return }
+    if s.at + 1 < s.works.len() { s.at += 1; a.sit = .Some(s); a.open_work(); return }
+    let key = s.pack.key.clone()
+    a.show_document(Program.blank(), "")
+    a.sel = .Place(Gap {})
+    for i in 0..a.library.len() { if a.library[i].key == key { a.shelf = i } }
+    a.sheet = .Set
+}
+
+/// Whether the student's own-chart question was right; practising goes on either way.
+pub fn App.answer_own(mut a: App) {
+    let .Some(s) = std.mem.replace(mut a.sit, .None) else { return }
+    if s.own is .Some(o) {
+        let q = Quest { key: "own", title: ("", ""), task: ("", ""), ask: .Predict, answer: .Some(o.chart.clone()), trials: [Trial { given: o.given.clone() }] }
+        let good = q.predicted(o.said, a.lang).ok
+        s.works[s.at].own = .Some(good)
+        s.own = .None
+        a.notice = if good { a.say("صح، أنت فاهم مخططك.", "Right. You know your chart.") } else { a.say("ليس بالضبط. جرّب «خطوة» لترى ما يحدث.", "Not quite. Try Step to see what happens.") }
+    }
+    a.sit = .Some(s)
+}
+
+pub fn clock_text(ms: u64) -> str {
+    let s = (ms + 999) / 1000
+    let two = if s % 60 < 10 { "0${s % 60}" } else { "${s % 60}" }
+    "${s / 60}:$two"
+}
+
+// What's kept.
+
+const SEAL: str = "masar record 1"
+
+/// Packs text so it isn't readable at a glance. This only keeps it out of sight; it's no lock.
+pub fn tuck(text: str) -> str { std.enc.base64_str(std.compress.deflate.deflate(std.bytes.of_str(text)), .Standard) }
+
+pub fn untuck(text: str) -> Option<str> {
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) catch { _ => return .None }
+    let out = std.compress.deflate.inflate_raw(raw, 20_000_000) catch { _ => return .None }
+    let s = std.text.from_utf8(out) catch { _ => return .None }
+    .Some(s)
+}
+
+priv fn seal_of(text: str) -> str {
+    let h = std.hash.Blake3.derive_key(SEAL)
+    h.update(std.bytes.of_str(text))
+    std.enc.hex_str(h.finish())
+}
+
+priv fn flag(b: bool) -> J { .Bool(b) }
+
+priv fn Work.record(w: Work) -> J {
+    let beats = std.text.join(["${b.at}${b.what.letter()}${b.n}" for b in w.beats], " ")
+    let m: Vec<(str, J)> = [
+        ("key", jt(w.quest.key)), ("type", jt(w.quest.ask.word())), ("ok", flag(w.ok)), ("tries", jn(w.tries)), ("hints", jn(w.hints)), ("stuck", jn(w.stuck))
+        ("active", jn(w.active)), ("idle", jn(w.idle)), ("first", jn(w.first)), ("beats", jt(beats)), ("source", origin_to(w.quest.origin))
+    ]
+    if !w.said.is_empty() { m.push(("said", jt(w.said))) }
+    if w.own is .Some(b) { m.push(("own", flag(b))) }
+    if w.chart is .Some(p) { m.push(("chart", chart_to(Program { about: "", ..p.clone() }))) }
+    .Map(m)
+}
+
+/// The file a student gives their teacher: the marks in plain sight, and how the answers were made packed away.
+pub fn result_file(s: Sitting, who: str) -> str {
+    let good: u64 = 0
+    for w in s.works { if w.ok { good += 1 } }
+    let record: J = .Map([
+        ("app", jt(VERSION)), ("set", jt(s.pack.key)), ("student", jt(who)), ("seed", jn(s.seed)), ("began", jn(s.began)), ("ended", jn(s.ended))
+        ("extra", jn(s.extra)), ("start", jn(s.start_no)), ("good", jn(good)), ("all", jn(s.works.len())), ("source", origin_to(s.pack.origin))
+        ("answers", .List([w.record() for w in s.works]))
+    ])
+    let text = tuck(record.show())
+    let out: J = .Map([
+        ("masar", jn(FORMAT)), ("kind", jt("result")), ("set", jt(s.pack.key)), ("title", both_to(s.pack.title)), ("student", jt(who)), ("good", jn(good)), ("all", jn(s.works.len()))
+        ("ended", jn(s.ended)), ("record", jt(text)), ("seal", jt(seal_of("$who|$good|${s.works.len()}|${s.ended}|$text")))
+    ])
+    out.show()
+}
+
+/// What a teacher's page will read back. `intact` is false when the file was changed by hand.
+pub struct Record { student: str, set: str, good: u64, all: u64, intact: bool, detail: J }
+
+pub fn read_result(text: str) -> Record fails { Flaw } {
+    let j = read_json(text)?
+    if j.text("kind") != "result" { fail flaw("", "هذا ليس ملف نتيجة.", "This isn’t a result file.") }
+    let record = j.text("record")
+    let .Some(inner) = untuck(record) else { fail flaw("record", "سجل النتيجة تالف.", "The result’s record is damaged.") }
+    let seal = seal_of("${j.text("student")}|${j.count("good")}|${j.count("all")}|${j.count("ended")}|$record")
+    Record { student: j.text("student"), set: j.text("set"), good: j.count("good"), all: j.count("all"), intact: seal == j.text("seal"), detail: read_json(inner)? }
+}
+
+pub fn progress_to(list: Vec<Attempt>) -> str {
+    let rows: Vec<J> = []
+    for x in list {
+        rows.push(.Map([
+            ("set", jt(x.set)), ("key", jt(x.key)), ("title", jt(x.title)), ("topic", jt(x.topic)), ("ok", flag(x.ok)), ("tries", jn(x.tries)), ("hints", jn(x.hints))
+            ("stuck", jn(x.stuck)), ("secs", jn(x.secs)), ("at", jn(x.at)), ("miss", jt(x.miss))
+        ]))
+    }
+    let all: J = .Map([("masar", jn(FORMAT)), ("kind", jt("progress")), ("attempts", .List(rows))])
+    all.show()
+}
+
+pub fn progress_from(text: str) -> Vec<Attempt> {
+    let j = read_json(text) catch { _ => return [] }
+    let out: Vec<Attempt> = []
+    for x in j.list("attempts") {
+        out.push(Attempt {
+            set: x.text("set"), key: x.text("key"), title: x.text("title"), topic: x.text("topic"), ok: x.yes("ok"), tries: x.count("tries"), hints: x.count("hints")
+            stuck: x.count("stuck"), secs: x.count("secs"), at: x.count("at"), miss: x.text("miss")
+        })
+    }
+    out
+}
+
+/// The student's recent work in a few lines, for choosing what comes next.
+pub fn progress_text(list: Vec<Attempt>) -> str {
+    let out: Vec<str> = []
+    let from = if list.len() > 40 { list.len() - 40 } else { 0 }
+    for i in from..list.len() {
+        let x = list[i].clone()
+        if x.key.is_empty() { continue }
+        let name = if x.title.is_empty() { x.key.clone() } else { x.title.clone() }
+        let miss = if x.miss.is_empty() { "" } else { "; last mistake: ${x.miss}" }
+        out.push("- $name${if x.topic.is_empty() { "" } else { " (${x.topic})" }}: ${if x.ok { "solved" } else { "not solved" }}, ${x.tries} checks, ${x.hints} hints, ${x.secs / 60} min$miss")
+    }
+    if out.is_empty() { "No attempts yet: treat the student as a complete beginner." } else { std.text.join(out, "\n") }
+}

@@ -31,3 +31,38 @@ jobs:
       - run: app/mac/build.sh
       - name: The built app runs a chart
         run: test "$(echo 5 | build.noindex/Masar.app/Contents/MacOS/Masar --run samples/factorial.fprg | tail -1 | grep -c 120)" = 1
+
+  web:
+    name: Browser version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD: 0.0.28
+      BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: Install Blood and a WebAssembly linker
+        run: |
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz" -o "$RUNNER_TEMP/blood.tgz"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/blood.tgz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/blood" && tar -xzf "$RUNNER_TEMP/blood.tgz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          sudo apt-get update -q && sudo apt-get install -yq lld-18
+      - name: Build
+        run: cd app && BLOOD_WASM_LD=/usr/bin/wasm-ld-18 blood build masar --target wasm32-unknown-unknown --emit cdylib -o ../web/masar.wasm
+      - name: The page's messages work
+        run: ls -l web/masar.wasm && node scripts/web-check.mjs
+      - run: cp docs/images/social.png web/card.png
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: web }
+  publish:
+    name: Publish the browser version
+    needs: [build, web]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.out.outputs.page_url }}" }
+    steps:
+      - id: out
+        uses: actions/deploy-pages@v5

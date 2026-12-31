@@ -1,0 +1,136 @@
+/// The MCP server: lets an AI assistant write questions, which Masar tries before keeping them.
+namespace masar
+
+const TOOLS: str = r#"[
+{"name": "writing_guide", "description": "How to write a set of questions for Masar, a flowchart app that teaches programming logic. Read this before add_set.", "read": true,
+ "schema": {"type": "object", "properties": {}}},
+{"name": "student_progress", "description": "What the student has solved, how many checks and hints it took, and their mistakes. Use it to choose the next level.", "read": true,
+ "schema": {"type": "object", "properties": {}}},
+{"name": "list_sets", "description": "The sets of exercises and exams in Masar, with their keys, levels and goals.", "read": true,
+ "schema": {"type": "object", "properties": {}}},
+{"name": "read_set", "description": "One set in full, to change it and send it back with add_set. Exams made by someone else aren't shown.", "read": true,
+ "schema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}},
+{"name": "check_set", "description": "Tries every question of a set without saving it, and reports what is wrong.", "read": true,
+ "schema": {"type": "object", "properties": {"set": {"type": "object", "description": "The set, as writing_guide describes"}}, "required": ["set"]}},
+{"name": "add_set", "description": "Adds a set of questions to Masar, or replaces the one with the same key. Every model answer is run against its tests, and the set is refused if one fails. Don't show the person the answers unless they are the teacher.", "read": false,
+ "schema": {"type": "object", "properties": {"set": {"type": "object", "description": "The set, as writing_guide describes"}}, "required": ["set"]}},
+{"name": "run_chart", "description": "Runs a chart with the given inputs and returns what it shows.", "read": true,
+ "schema": {"type": "object", "properties": {"chart": {"description": "A list of shapes, or an object with main and functions"}, "input": {"type": "array", "items": {"type": "string"}}}, "required": ["chart"]}},
+{"name": "read_chart", "description": "Opens a Flowgorithm .fprg or a Masar .masar chart file and returns it as JSON.", "read": true,
+ "schema": {"type": "object", "properties": {"path": {"type": "string", "description": "Full path"}}, "required": ["path"]}},
+{"name": "save_chart", "description": "Writes a chart to a new .fprg or .masar file. Never replaces a file that is already there.", "read": false,
+ "schema": {"type": "object", "properties": {"path": {"type": "string", "description": "Full path ending in .fprg or .masar"}, "chart": {"description": "A list of shapes, or an object with main and functions"}}, "required": ["path", "chart"]}}
+]"#
+
+const ABOUT_SERVER: str = "Masar teaches programming logic with flowcharts. To make exercises or an exam, call writing_guide first, then add_set. When a student asks for help with a question, point to the problem and the idea to learn; don't give the solution."
+
+priv fn everything() -> Vec<Pack> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Pack> = [first_steps(), read_and_fix()]
+    for p in kept_sets() { out.push(p.clone()) }
+    out
+}
+
+/// What a tool answers, and whether it went wrong.
+pub fn use_tool(name: str, args: J, client: str) -> (str, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    match name {
+        "writing_guide" => (GUIDE.clone(), false)
+        "student_progress" => (progress_text(kept_progress()), false)
+        "list_sets" => {
+            let rows: Vec<J> = []
+            for p in everything() {
+                rows.push(.Map([("key", jt(p.key)), ("title", jt(p.name(.English))), ("goal", jt(pick(p.goal, .English))), ("level", jn(p.level)), ("mode", jt(if p.exam { "exam" } else { "practice" })), ("questions", jn(p.quests.len()))]))
+            }
+            let all: J = .List(rows)
+            (all.show(), false)
+        }
+        "read_set" => {
+            for p in everything() {
+                if p.key != args.text("key") { continue }
+                if p.exam && !p.mine { return ("This exam was made by someone else, so its questions stay closed.", true) }
+                // How a question was made is for teachers, inside Masar.
+                let bare = p.clone()
+                bare.origin = Origin {}
+                for i in 0..bare.quests.len() { bare.quests[i].origin = Origin {} }
+                return (pack_to(bare).show(), false)
+            }
+            ("There is no set with this key. Call list_sets to see them.", true)
+        }
+        "check_set" | "add_set" => {
+            let now = (std.time.wall_ns() / 1_000_000).to_u64()
+            let p = pack_from(args.get("set") ?? .Null) catch { f => return (f.show(.English), true) }
+            if built_in(p.key) { return ("${p.key} comes with Masar. Use another key.", true) }
+            for x in everything() { if x.key == p.key && x.exam && !x.mine { return ("An exam from someone else has this key. Use another one.", true) } }
+            let bad = p.flaws()
+            if !bad.is_empty() { return ("Not accepted. Fix these and send the whole set again:\n${flaws_text(bad, .English)}", true) }
+            let notes: Vec<str> = []
+            for q in p.quests {
+                let s = q.ready(1).strength()
+                if q.ask != .Predict && s.all > 0 && s.good * 10 < s.all * 7 { notes.push("${q.key}: its tests only catch ${s.good} of ${s.all} likely mistakes; more edge cases would help.") }
+            }
+            let extra = if notes.is_empty() { "" } else { "\nWorth improving:\n${std.text.join(notes, "\n")}" }
+            if name == "check_set" { return ("Every question works.$extra", false) }
+            p.mine = true
+            p.origin = Origin { by: "ai", tool: client.clone(), at: now }
+            for i in 0..p.quests.len() { p.quests[i].origin = Origin { by: "ai", tool: client.clone(), at: now } }
+            put_away(Parcel { to: .Set, name: p.key.clone(), text: pack_file(p, false) })
+            // Written only when it can be read back.
+            for x in kept_sets() { if x.key == p.key { return ("Added “${p.name(.English)}” with ${p.quests.len()} questions. It’s in Masar, under Exercises.$extra", false) } }
+            ("The set couldn’t be saved on this computer.", true)
+        }
+        "run_chart" => {
+            let p = chart_from(args.get("chart") ?? .Null, "chart") catch { f => return (f.show(.English), true) }
+            let code = compile(p)
+            if !code.issues.is_empty() { return (code.issues[0].why.show(.English), true) }
+            let (text, why) = play(code, args.texts("input"), .English)
+            if why.is_empty() { (if text.is_empty() { "(The chart showed nothing.)" } else { text }, false) } else { ("$why${if text.is_empty() { "" } else { "\nShown before that:\n$text" }}", true) }
+        }
+        "read_chart" => {
+            let path = args.text("path")
+            if !path.ends_with(".fprg") && !path.ends_with(".masar") { return ("Only .fprg and .masar files can be opened.", true) }
+            let bytes = std.sys.Fs.read(path) catch { _ => return ("The file couldn’t be opened.", true) }
+            if path.ends_with(".fprg") { let p = load(bytes) catch { e => return (e.message(.English), true) }; return (chart_to(p).show(), false) }
+            let doc = doc_from(std.text.from_utf8(bytes) catch { _ => "" }) catch { f => return (f.show(.English), true) }
+            match doc { .Chart(p) => (chart_to(p).show(), false), .Packs { .. } => ("This file holds a set of questions. The person can open it in Masar.", true) }
+        }
+        "save_chart" => {
+            let path = args.text("path")
+            if !path.starts_with("/") || (!path.ends_with(".fprg") && !path.ends_with(".masar")) { return ("Give a full path ending in .fprg or .masar.", true) }
+            if (std.sys.Fs.exists(path) ?? true) { return ("There’s already a file there. Choose another name.", true) }
+            let p = chart_from(args.get("chart") ?? .Null, "chart") catch { f => return (f.show(.English), true) }
+            let data = if path.ends_with(".masar") { std.bytes.of_str(chart_file(p)) } else { save(p) }
+            std.sys.Fs.write_atomic(path, data) catch { _ => return ("The file couldn’t be written.", true) }
+            let bad = compile(p).issues
+            ("Saved $path.${if bad.is_empty() { "" } else { " The chart still has ${bad.len()} mistakes; the first: ${bad[0].why.show(.English)}" }}", false)
+        }
+        _ => ("Unknown tool.", true)
+    }
+}
+
+/// Answers an AI app over standard input and output until it hangs up.
+pub fn serve() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    try {
+        let tools: Vec<mcp.Tool> = []
+        for t in tool_list() {
+            let one = mcp.Tool.new(t.text("name"), t.text("description"), mcp.Schema.parse((t.get("schema") ?? .Null).show())?)
+            tools.push(one.with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(t.yes("read")), destructive_hint: .Some(false), open_world_hint: .Some(false) }))
+        }
+        let config = mcp.Session.Config { instructions: .Some(ABOUT_SERVER.clone()), ..mcp.Session.Config.new("masar", VERSION.clone()) }
+        let session = mcp.Session.new(move config, mcp.Catalog.new(mcp.Catalog.Spec { tools })?)?
+        let who = ""
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .Initialized { client, .. } => who = client.name
+                .CallTool { call } => {
+                    let client = if call.meta.client_info is .Some(c) { c.name.clone() } else { who.clone() }
+                    let (text, bad) = use_tool(call.name, read_json(call.arguments_raw) catch { _ => J.Null }, client)
+                    let _ = session.reply_tool(call.id, if bad { mcp.Tool.Result.error(text) } else { mcp.Tool.Result.text(text) })
+                }
+                _ => {}
+            }
+        }
+        0
+    } catch { _ => 1 }
+}
+
+priv fn tool_list() -> Vec<J> { if (read_json(TOOLS) catch { _ => J.Null }) is .List(l) { l } else { [] } }

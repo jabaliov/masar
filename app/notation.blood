@@ -1,0 +1,134 @@
+/// Charts written as JSON: `{"set": "x", "to": "x + 1"}`. This is how charts are kept in `.masar` files.
+namespace masar
+
+priv const TYPE_NAMES: [str; 4] = ["integer", "real", "string", "boolean"]
+
+priv fn type_word(t: Type) -> str { match t { .Integer => "integer", .Real => "real", .Text => "string", .Bool => "boolean" } }
+
+priv fn bad(at: str, ar: str, en: str) -> Flaw { Flaw { at: at.clone(), ar: ar.clone(), en: en.clone() } }
+
+priv fn type_named(name: str, at: str) -> Type fails { Flaw } {
+    match std.text.ascii_lower_str(name) {
+        "integer" | "int" | "" => .Integer
+        "real" | "float" | "double" | "number" => .Real
+        "string" | "text" => .Text
+        "boolean" | "bool" => .Bool
+        _ => fail bad(at, "النوع ${iso(name)} غير معروف.", "Unknown type “$name”. Use integer, real, string or boolean.")
+    }
+}
+
+priv fn shapes_from(list: Vec<J>, mut p: Program, at: str, depth: u64) -> Vec<Stmt> fails { Flaw } {
+    if depth > 40 { fail bad(at, "الأشكال متداخلة أكثر من اللازم.", "The shapes are nested too deeply.") }
+    let out: Vec<Stmt> = []
+    for i in 0..list.len() {
+        let j = list[i].clone()
+        let here = "$at[$i]"
+        let keys: [(str, Kind); 11] = [
+            ("declare", .Declare), ("set", .Assign), ("input", .Input), ("output", .Output), ("if", .If), ("while", .While), ("for", .For)
+            ("repeat_while", .Do), ("call", .Call), ("comment", .Comment), ("breakpoint", .Break)
+        ]
+        let kind: Option<Kind> = .None
+        let word = ""
+        for k in keys { if kind is .None && j.get(k.0) is .Some(_) { kind = .Some(k.1); word = k.0.clone() } }
+        let .Some(k) = kind else { fail bad(here, "شكل غير معروف.", "Unknown shape. Start each one with declare, set, input, output, if, while, for, repeat_while, call, comment or breakpoint.") }
+        let s = p.make(k)
+        s.a = j.text(word)
+        match k {
+            .Declare => { s.ty = type_named(j.text("type"), here)?; s.b = j.text("size"); s.flag = !s.b.is_empty() }
+            .Assign => s.b = j.text("to")
+            .Output => s.flag = j.yes("newline", true)
+            .If => { s.body = shapes_from(j.list("then"), mut p, "$here.then", depth + 1)?; s.other = shapes_from(j.list("else"), mut p, "$here.else", depth + 1)? }
+            .For => {
+                s.b = j.text("from")
+                s.c = j.text("to")
+                s.d = if j.text("step").is_empty() { "1" } else { j.text("step") }
+                s.flag = j.yes("down")
+            }
+            .Break => s.a = ""
+            _ => {}
+        }
+        if k == .For || k == .While || k == .Do { s.body = shapes_from(j.list("do"), mut p, "$here.do", depth + 1)? }
+        out.push(s)
+    }
+    out
+}
+
+/// Reads a chart: a list of shapes for Main, or an object with `main` and `functions`.
+pub fn chart_from(j: J, at: str) -> Program fails { Flaw } {
+    let p = Program.blank()
+    if j is .List(l) { p.funcs[0].body = shapes_from(l, mut p, at, 0)?; return p }
+    if !(j is .Map(_)) { fail bad(at, "المخطط لازم يكون قائمة أشكال.", "A chart is a list of shapes.") }
+    p.title = j.text("title")
+    p.author = j.text("author")
+    p.about = j.text("about")
+    p.funcs[0].body = shapes_from(j.list("main"), mut p, "$at.main", 0)?
+    let more = j.list("functions")
+    for i in 0..more.len() {
+        let f = more[i].clone()
+        let here = "$at.functions[$i]"
+        let name = f.text("name")
+        if same(name, "Main") { p.funcs[0].body = shapes_from(f.list("body"), mut p, "$here.body", 0)?; continue }
+        let one = Func { name, ret_var: f.text("result") }
+        if !f.text("returns").is_empty() { one.ret = .Some(type_named(f.text("returns"), here)?) }
+        for q in f.list("parameters") { one.params.push(Param { name: q.text("name"), ty: type_named(q.text("type"), "$here.parameters")?, array: q.yes("array") }) }
+        one.body = shapes_from(f.list("body"), mut p, "$here.body", 0)?
+        p.funcs.push(one)
+    }
+    p
+}
+
+priv fn shapes_to(list: Vec<Stmt>) -> J {
+    let out: Vec<J> = []
+    for s in list {
+        let m: Vec<(str, J)> = []
+        match s.kind {
+            .Declare => { m.push(("declare", jt(s.a))); m.push(("type", jt(type_word(s.ty)))); if s.flag { m.push(("size", jt(s.b))) } }
+            .Assign => { m.push(("set", jt(s.a))); m.push(("to", jt(s.b))) }
+            .Input => m.push(("input", jt(s.a)))
+            .Output => { m.push(("output", jt(s.a))); if !s.flag { m.push(("newline", .Bool(false))) } }
+            .If => { m.push(("if", jt(s.a))); m.push(("then", shapes_to(s.body))); m.push(("else", shapes_to(s.other))) }
+            .While => { m.push(("while", jt(s.a))); m.push(("do", shapes_to(s.body))) }
+            .Do => { m.push(("repeat_while", jt(s.a))); m.push(("do", shapes_to(s.body))) }
+            .For => {
+                m.push(("for", jt(s.a)))
+                m.push(("from", jt(s.b)))
+                m.push(("to", jt(s.c)))
+                if s.d.trim() != "1" { m.push(("step", jt(s.d))) }
+                if s.flag { m.push(("down", .Bool(true))) }
+                m.push(("do", shapes_to(s.body)))
+            }
+            .Call => m.push(("call", jt(s.a)))
+            .Comment => m.push(("comment", jt(s.a)))
+            .Break => m.push(("breakpoint", .Bool(true)))
+        }
+        out.push(.Map(m))
+    }
+    .List(out)
+}
+
+/// The same chart as JSON; a chart with only a Main becomes just its list of shapes.
+pub fn chart_to(p: Program) -> J {
+    let main = shapes_to(p.funcs[0].body)
+    if p.funcs.len() == 1 && p.title.is_empty() && p.author.is_empty() && p.about.is_empty() { return main }
+    let m: Vec<(str, J)> = []
+    for x in [("title", p.title.clone()), ("author", p.author.clone()), ("about", p.about.clone())] { if !x.1.is_empty() { m.push((x.0.clone(), jt(x.1))) } }
+    m.push(("main", main))
+    let more: Vec<J> = []
+    for i in 1..p.funcs.len() {
+        let f = p.funcs[i].clone()
+        let one: Vec<(str, J)> = [("name", jt(f.name))]
+        let params: Vec<J> = []
+        for q in f.params {
+            let r: Vec<(str, J)> = [("name", jt(q.name)), ("type", jt(type_word(q.ty)))]
+            if q.array { r.push(("array", .Bool(true))) }
+            params.push(.Map(r))
+        }
+        one.push(("parameters", .List(params)))
+        if f.ret is .Some(t) { one.push(("returns", jt(type_word(t)))) }
+        if !f.ret_var.is_empty() { one.push(("result", jt(f.ret_var))) }
+        one.push(("body", shapes_to(f.body)))
+        more.push(.Map(one))
+    }
+    if !more.is_empty() { m.push(("functions", .List(more))) }
+    .Map(m)
+}

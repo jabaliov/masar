@@ -1,0 +1,84 @@
+/// Texts for an AI assistant: asking it for questions, and asking it for help without the answer.
+namespace masar
+
+/// How a set is written. The MCP server hands out the same text.
+pub const GUIDE: str = r#"Write one JSON object for Masar, a flowchart app for people learning programming logic.
+
+{
+  "masar": 1, "kind": "pack",
+  "key": "loops-1",                      lowercase letters, digits and hyphens
+  "title": {"ar": "...", "en": "..."},   any text may be one string or one per language
+  "goal": {"ar": "...", "en": "..."},    the ONE skill this set teaches
+  "level": 2,                            1 easiest to 10
+  "after": ["first-steps"],              keys of sets to finish first
+  "mode": "practice",                    or "exam"
+  "seconds": 0,                          time for the whole exam, 0 for none
+  "pick": 0, "shuffle": false,           draw this many questions; random order
+  "follow_up": false,                    after a right answer, ask what the student's own chart shows
+  "questions": [ ... ]
+}
+
+A question:
+{
+  "key": "sum-to-n", "topic": "loops",
+  "type": "build",
+  "title": ..., "task": ...,             say exactly what is read, in what order, and what is shown
+  "hints": [ ... ],                      2 or 3, from a nudge to nearly the answer
+  "explanation": ...,                    one or two sentences shown after a right answer
+  "answer": [ shapes ],                  REQUIRED: a chart that passes every test
+  "start": [ shapes ],                   for "complete"; optional for "fix"
+  "tests": [{"input": ["4"], "numbers": [10]}, {"input": ["75"], "word": "pass|ناجح", "not": "fail|راسب"}],
+  "needs": ["for"], "avoid": [],         shapes the answer must or must not use; optional
+  "seconds": 0,                          time for this question in an exam, 0 for none
+  "group": "",                           questions sharing a group are versions of one question: each student gets one
+  "numbers": {"n": [3, 9]}               optional: {n} in any text or chart becomes a random whole number in this range
+}
+
+Types: "build" draw it from nothing. "fix" start has one realistic bug; leave start out and Masar plants one the tests catch. "complete" start has empty fields ("") to fill in; keep the same shapes as the answer. "order" the answer's shapes get shuffled; leave start out. "predict" the student says what the answer chart shows for the first test's input.
+
+Tests: 3 to 5, including the edges (zero, equal, negative, one). "numbers" must be the last numbers shown, in order. "word" must appear and "not" must not; | separates spellings. Leave both out and Masar works the result out from the answer; always do that when you use {n}. The answer should show only the result, with no extra numbers.
+
+A chart is a list of shapes that run in order:
+{"declare": "n", "type": "integer"}      integer, real, string or boolean; "a, b" declares two; add "size": "10" for an array
+{"input": "n"}   {"set": "s", "to": "s + n"}   {"output": "s"}
+{"if": "n >= 60", "then": [ ... ], "else": [ ... ]}
+{"while": "n > 0", "do": [ ... ]}   {"repeat_while": "n > 0", "do": [ ... ]}
+{"for": "i", "from": "1", "to": "n", "do": [ ... ]}   add "step": "2" or "down": true
+{"call": "greet(n)"}   {"comment": "..."}
+Declare every variable, including loop counters, before use. Expressions: + - * / mod ^ and or not == != < <= > >=, & joins texts, "text" in double quotes, arrays start at a[0]. Functions: abs, sqrt, int, len, size, random, tostring, tofixed.
+For functions, use {"main": [ ... ], "functions": [{"name": "area", "parameters": [{"name": "w", "type": "real"}], "returns": "real", "result": "r", "body": [ ... ]}]} instead of a list. The body declares r and sets it.
+
+Teach one idea per set, from easy to hard. Mix the types. Write simple, clear sentences."#
+
+/// The request a person pastes into any AI chat.
+pub fn App.wish_text(a: App) -> str {
+    let wish = if a.wish.trim().is_empty() { "a short practice set for a complete beginner" } else { a.wish.trim() }
+    let past = if a.by_level { "\n\nWhat the student did so far:\n${progress_text(a.history)}\nChoose the next small step from this: go back over what they missed, then one new idea.\n" } else { "" }
+    "$GUIDE\n\nWhat I want: $wish$past\nWrite the texts in ${if a.lang == .Arabic { "clear, simple Arabic" } else { "clear, simple English" }}. Reply with the JSON only."
+}
+
+/// The list of problems, for sending back to the AI that wrote the questions.
+pub fn flaws_text(list: Vec<Flaw>, lang: Speech) -> str { std.text.join([f.show(lang) for f in list], "\n") }
+
+/// The student's question, their chart so far and what goes wrong, with a request not to give the answer away.
+pub fn App.stuck_text(a: App) -> str {
+    let .Some(w) = a.work() else { return "" }
+    let q = w.quest.clone()
+    let ar = a.lang == .Arabic
+    let chart = Program { title: "", author: "", about: "", ..a.program.clone() }
+    let bad = ""
+    if a.code.issues.is_empty() && q.ask != .Predict {
+        for x in q.mark(a.program, a.code, "", a.lang) {
+            if x.ok { continue }
+            bad = if !x.why.is_empty() { x.why.clone() } else if ar { "عند إدخال ${x.given}: المتوقع ${x.want}، وظهر ${if x.got.is_empty() { "لا شيء" } else { short(x.got) }}" } else { "With ${x.given} typed in: expected ${x.want}, showed ${if x.got.is_empty() { "nothing" } else { short(x.got) }}" }
+            break
+        }
+    } else if !a.code.issues.is_empty() { bad = a.code.issues[0].why.show(a.lang) }
+    let guess = a.guess.trim()
+    if q.ask == .Predict && !w.said.trim().is_empty() { bad = if ar { "جوابي كان ${w.said.trim()}، وهو غير صحيح" } else { "I answered ${w.said.trim()}, and that isn’t right" } }
+    let code = generate(chart, compile(chart), .Pseudo, a.lang)
+    if ar {
+        return "أنا أتعلم منطق البرمجة بالمخططات في برنامج مسار، وتوقفت في هذا السؤال.\n\nالسؤال: ${q.text(a.lang)}\n\nمخططي حتى الآن:\n$code\n${if bad.is_empty() { "" } else { "\nما يحدث: $bad\n" }}${if guess.is_empty() { "" } else { "\nأتوقع أن المشكلة: $guess\n" }}\nساعدني كمعلم صبور، ولا تعطني الحل ولا مخططاً مصححاً حتى لو طلبت:\n${if guess.is_empty() { "" } else { "- قل لي هل توقعي للمشكلة صحيح.\n" }}- دلّني على مكان المشكلة بسؤال واحد يجعلني أكتشفها.\n- قل لي ما الفكرة التي أحتاج أتعلمها، واشرحها بمثال مختلف عن سؤالي.\nثم انتظر ردي."
+    }
+    "I’m learning programming logic with flowcharts in an app called Masar, and I’m stuck on this question.\n\nThe question: ${q.text(a.lang)}\n\nMy chart so far:\n$code\n${if bad.is_empty() { "" } else { "\nWhat happens: $bad\n" }}${if guess.is_empty() { "" } else { "\nWhere I think the problem is: $guess\n" }}\nHelp me like a patient teacher. Don’t give me the answer or a corrected chart, even if I ask:\n${if guess.is_empty() { "" } else { "- Tell me whether my guess is right.\n" }}- Point me to the problem with one question that lets me find it.\n- Tell me which idea I need to learn, and explain it with an example that isn’t my question.\nThen wait for my reply."
+}

@@ -148,7 +148,7 @@ test "an accessibility press does what a click does" {
 test "every shape on a chart can be pressed and none is covered by another's wrapper" {
     let r = rig()
     r.tool("examples")
-    r.click(page().child("ex").child("card").child("e0"))
+    r.click(page().child("ex").child("card").child("r1"))
     let plane = page().child("page").child("main").child("mid").child("chart").child("plane")
     let c = chart_of(r.app.program.funcs[0], .Arabic)
     let tried: u64 = 0
@@ -269,22 +269,45 @@ test "several shapes are selected with Shift, copied and pasted" {
     assert r.app.program.funcs[0].body.len() == 3 && r.app.clip.len() == 2
 }
 
+/// The id of the row of the open sheet or player whose text or button reads `label`.
+fn spot(a: App, label: str) -> ui.Id {
+    let list = if a.form() is .Some(f) { f.rows.clone() } else { a.player() }
+    let root = page().child("page").child("main").child("mid").child("task")
+    for i in 0..list.len() {
+        let id = if a.form() is .Some(f) { f.id(i) } else { root.child("r$i") }
+        match list[i] {
+            .Card { title, .. } => if title.contains(label) { return id }
+            .Wide(p) => if p.label.contains(label) { return id }
+            .Buttons(b) => for k in 0..b.len() { if b[k].label.contains(label) { return id.child("b$k") } }
+            .Switch { label: t, .. } => if t.contains(label) { return id }
+            .Field(f) => if f.label.contains(label) || f.hint.contains(label) { return id.child("row").child("f") }
+            _ => {}
+        }
+    }
+    dbg("no such row: $label")
+    root
+}
+
 test "an exercise is opened, hinted, checked and remembered" {
     let r = rig()
     r.tool("exercises")
-    r.click(page().child("xs").child("card").child("x3"))
-    assert r.app.lesson == .Some(3)
-    let task = page().child("page").child("main").child("mid").child("task")
-    r.click(task.child("b").child("hint"))
+    r.click(spot(r.app, "الخطوات الأولى"))
+    assert r.app.sheet == .Set
+    r.click(spot(r.app, "ناجح أم راسب"))
+    assert r.app.work() is .Some(_) && r.app.sheet == .None
+    r.click(spot(r.app, "تلميح"))
     assert r.app.hints == 1
-    r.click(task.child("b").child("check"))
+    r.click(spot(r.app, "تحقق"))
     assert r.app.verdicts.len() == 4 && !r.app.passed() && r.app.solved.is_empty()
     assert r.app.marked().contains("نجح في 0 من 4")
     let good = sketch("int n\nin n\nif n >= 60\n  out \"ناجح\"\nelse\n  out \"راسب\"")
     good.about = r.app.program.about.clone()
     r.load(good)
-    r.click(task.child("b").child("check"))
+    r.click(spot(r.app, "تحقق"))
     assert r.app.passed() && r.app.solved == ["pass"]
+    r.click(spot(r.app, "التالي"))
+    let .Some(w) = r.app.work() else { assert false; return }
+    assert w.quest.key == "larger"
 }
 
 test "pressing a line of code selects its shape" {

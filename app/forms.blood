@@ -1,0 +1,419 @@
+/// What the exercise screens say and offer, as plain rows. The Mac window and the web page both draw these.
+namespace masar
+
+pub struct Press { label: str, weight: Weight = .Plain, msg: Msg }
+
+pub struct Blank { label: str, hint: str = "", value: str, slot: Part, code: bool = false, bad: bool = false }
+
+pub enum Piece {
+    /// A title, with something short at its far end; `true` when that needs attention.
+    Head { text: str, side: str, hot: bool }
+    Text(str)
+    Soft(str)
+    Tip(str)
+    Bad(str)
+    Good(str)
+    Line
+    Field(Blank)
+    /// Two fields side by side, and a button to remove them.
+    Pair { a: Blank, b: Blank, msg: Msg }
+    Buttons(Vec<Press>)
+    /// A wide button.
+    Wide(Press)
+    Switch { label: str, on: bool, msg: Msg }
+    Pick { label: str, names: Vec<str>, on: u64, msgs: Vec<Msg> }
+    Card { title: str, text: str, done: bool, msg: Msg }
+    /// A small heading inside a panel.
+    Title(str)
+    /// The name of a kind of shape, with its symbol.
+    Shape(Kind)
+    /// Buttons sharing the width equally.
+    Half(Vec<Press>)
+    /// Every kind of shape, to choose from.
+    Palette
+    Code { label: str, lines: Vec<str>, ltr: bool }
+}
+
+/// Fields of the exercise screens.
+@derive(Copy, Eq, Show)
+pub enum Entry { Said, Own, Guess, Wish, Who, SetTitle, SetGoal, SetTime, SetPick, SetLevel, SetPlan, Title, Task, Time, Topic, Group, After, Hint(u64), In(u64), Out(u64) }
+
+priv fn press(label: str, msg: Msg, weight: Weight = .Plain) -> Press { Press { label: label.clone(), weight, msg: msg.clone() } }
+
+/// A number with its noun, as Arabic counts: one, two, three to ten, more.
+pub fn counted(n: u64, one: str, two: str, few: str, many: str) -> str {
+    if n == 1 { return one.clone() }
+    if n == 2 { return two.clone() }
+    let r = n % 100
+    if (r >= 3 && r <= 10) || n == 0 { "$n $few" } else { "$n $many" }
+}
+
+priv fn questions(n: u64) -> str { counted(n, "سؤال واحد", "سؤالان", "أسئلة", "سؤالاً") }
+
+priv fn minutes(a: App, secs: u64) -> str {
+    if secs % 60 == 0 { return a.say(counted(secs / 60, "دقيقة واحدة", "دقيقتان", "دقائق", "دقيقة"), "${secs / 60} min") }
+    if secs < 60 { return a.say(counted(secs, "ثانية واحدة", "ثانيتان", "ثوانٍ", "ثانية"), "$secs sec") }
+    a.say("${iso(clock_text(secs * 1000))} دقيقة", "${clock_text(secs * 1000)} min")
+}
+
+/// The open question above the chart.
+pub fn App.player(a: App) -> Vec<Piece> {
+    let .Some(s) = a.sit else { return [] }
+    let .Some(w) = a.work() else { return [] }
+    let q = w.quest.clone()
+    let out: Vec<Piece> = []
+    let side = "${s.at + 1} / ${s.works.len()}"
+    let hot = false
+    let time = s.turn
+    if s.left is .Some(t) { if time is .None || (time ?? 0) > t { time = .Some(t) } }
+    if time is .Some(t) { side = "${clock_text(t)}   $side"; hot = t <= 30_000 }
+    out.push(.Head { text: q.name(a.lang), side, hot })
+    if s.own is .Some(o) {
+        out.push(.Text(if o.given.is_empty() { a.say("سؤال أخير: ماذا يعرض مخططك؟", "One more: what does your chart show?") } else { a.say("سؤال أخير: ماذا يعرض مخططك إذا أُدخل ${iso(std.text.join(o.given, ", "))}؟", "One more: what does your chart show for ${std.text.join(o.given, ", ")}?") }))
+        out.push(.Field(Blank { label: "", hint: a.say("ما سيظهر على الشاشة", "What the console will show"), value: o.said.clone(), slot: .Form(.Own) }))
+        out.push(.Buttons([press(if s.pack.exam { a.say("تسليم والتالي", "Submit and Continue") } else { a.say("تحقق", "Check") }, if s.pack.exam { .Hand } else { .AnswerOwn }, .Main)]))
+        return out
+    }
+    out.push(.Text(q.text(a.lang)))
+    if q.ask == .Predict {
+        if !q.trials.is_empty() { if !q.trials[0].given.is_empty() { out.push(.Text(a.say("القيم المدخلة: ${iso(std.text.join(q.trials[0].given, ", "))}", "Values typed in: ${std.text.join(q.trials[0].given, ", ")}"))) } }
+        if !w.done { out.push(.Field(Blank { label: "", hint: a.say("ما سيظهر على الشاشة", "What the console will show"), value: w.said.clone(), slot: .Form(.Said) })) }
+    }
+    if s.pack.exam {
+        out.push(.Buttons([press(if s.at + 1 == s.works.len() { a.say("تسليم وإنهاء", "Submit and Finish") } else { a.say("تسليم والتالي", "Submit and Continue") }, .Hand, .Main)]))
+        return out
+    }
+    for i in 0..std.num.min(a.hints, q.hints.len()) { out.push(.Tip(q.hint(i, a.lang))) }
+    if w.done {
+        let said = pick(q.after, a.lang)
+        out.push(.Good(if said.is_empty() { a.say("أحسنت! الحل صحيح.", "Well done! That’s right.") } else { said }))
+        out.push(.Buttons([press(if s.at + 1 < s.works.len() { a.say("التالي", "Next") } else { a.say("إنهاء المجموعة", "Finish the Set") }, .Next, .Main)]))
+        return out
+    }
+    if !a.verdicts.is_empty() { out.push(.Bad(a.marked())) }
+    let row: Vec<Press> = [press(a.say("تحقق من الحل", "Check My Answer"), .Check, .Main)]
+    if a.hints < q.hints.len() { row.push(press(if a.hints == 0 { a.say("تلميح", "Hint") } else { a.say("تلميح أوضح", "Clearer Hint") }, .Hint)) }
+    row.push(press(a.say("ورطت", "I’m Stuck"), .Open(.Stuck)))
+    out.push(.Buttons(row))
+    out
+}
+
+/// `foot` rows at the end stay in place while the rest scrolls.
+pub struct Form { wide: f32, rows: Vec<Piece>, foot: u64 = 1 }
+
+pub fn App.form(a: App) -> Option<Form> {
+    match a.sheet {
+        .Exercises => .Some(Form { wide: 460.0, rows: a.library_rows() })
+        .Set => .Some(Form { wide: 460.0, rows: a.set_rows() })
+        .Result => .Some(Form { wide: 460.0, rows: a.result_rows(), foot: 2 })
+        .Make => .Some(Form { wide: 520.0, rows: a.make_rows() })
+        .Stuck => .Some(Form { wide: 460.0, rows: a.stuck_rows(), foot: 2 })
+        .DraftSet => .Some(Form { wide: 560.0, rows: a.draft_rows(), foot: 2 })
+        .DraftQuest => .Some(Form { wide: 640.0, rows: a.quest_rows() })
+        _ => .None
+    }
+}
+
+priv fn head(text: str) -> Piece { .Head { text: text.clone(), side: "", hot: false } }
+
+priv fn App.library_rows(a: App) -> Vec<Piece> {
+    let out: Vec<Piece> = [head(a.say("التمارين والاختبارات", "Exercises and Exams"))]
+    if a.draft is .Some(d) { out.push(.Card { title: a.say("أكمل تعديل «${d.name(a.lang)}»", "Continue Editing “${d.name(a.lang)}”"), text: a.say("لم يُحفظ بعد", "Not saved yet"), done: false, msg: .Open(.DraftSet) }) }
+    let order: Vec<u64> = [i for i in 0..a.library.len()]
+    std.sort.sort_by_key(mut order) { i => a.library[i].level * 1000 + i }
+    let plan = ""
+    for i in order {
+        let p = a.library[i].clone()
+        if !p.plan.is_empty() && p.plan != plan { out.push(.Soft(p.plan.clone())) }
+        plan = p.plan.clone()
+        let count = p.quests.len()
+        let text = if p.exam {
+            let n = if p.pick > 0 { std.num.min(p.pick, count) } else { count }
+            if p.seconds > 0 { a.say("اختبار، ${questions(n)}، ${minutes(a, p.seconds)}", "Exam, $n questions, ${minutes(a, p.seconds)}") } else { a.say("اختبار، ${questions(n)}", "Exam, $n questions") }
+        } else { a.say("حللت ${a.solved_in(p)} من $count", "${a.solved_in(p)} of $count solved") }
+        out.push(.Card { title: p.name(a.lang), text, done: !p.exam && a.solved_in(p) == count, msg: .Shelf(i) })
+    }
+    out.push(.Buttons([press(a.say("إنشاء بالذكاء الاصطناعي", "Make with AI"), .Open(.Make)), press(a.say("مجموعة جديدة", "New Set"), .Draft(.New)), press(a.say("فتح ملف…", "Open File…"), .Ask(.Open))]))
+    out.push(.Soft(a.say("تقدمك وخطوات حلك تُحفظ على جهازك فقط.", "Your progress and the steps you take stay on this device.")))
+    out.push(.Wide(press(a.say("إغلاق", "Close"), .Cancel, .Quiet)))
+    out
+}
+
+priv fn App.set_rows(a: App) -> Vec<Piece> {
+    if a.shelf >= a.library.len() { return a.library_rows() }
+    let p = a.library[a.shelf].clone()
+    let out: Vec<Piece> = [head(p.name(a.lang))]
+    let goal = pick(p.goal, a.lang)
+    if !goal.is_empty() { out.push(.Text(goal)) }
+    if !p.author.is_empty() { out.push(.Soft(a.say("إعداد ${iso(p.author)}", "By ${p.author}"))) }
+    for key in p.after {
+        for x in a.library { if x.key == key && !a.mastered(x) { out.push(.Tip(a.say("الأفضل أن تنهي «${x.name(a.lang)}» قبلها.", "It’s best to finish “${x.name(a.lang)}” first."))) } }
+    }
+    if p.exam {
+        let count = if p.pick > 0 { std.num.min(p.pick, p.quests.len()) } else { p.quests.len() }
+        let timed = p.seconds > 0
+        for q in p.quests { if q.seconds > 0 { timed = true } }
+        out.push(.Text(a.say("${questions(count)}. بعد التسليم لا ترجع للسؤال، والنتيجة تظهر في النهاية.", "$count questions. You can’t go back after submitting, and the result comes at the end.")))
+        if p.seconds > 0 { out.push(.Text(a.say("الوقت: ${minutes(a, p.seconds + p.seconds * a.extra / 100)}", "Time: ${minutes(a, p.seconds + p.seconds * a.extra / 100)}"))) }
+        else if timed { out.push(.Text(a.say("لكل سؤال وقته، وينتقل وحده إذا انتهى.", "Each question has its own time and moves on when it runs out."))) }
+        out.push(.Field(Blank { label: a.say("اسمك", "Your name"), value: a.who.clone(), slot: .Form(.Who) }))
+        if timed {
+            let steps: [u64; 4] = [0, 25, 50, 100]
+            let on: u64 = 0
+            for i in 0..4 { if steps[i] == a.extra { on = i } }
+            out.push(.Pick { label: a.say("وقت إضافي لمن يحتاجه", "Extra time, if you need it"), names: [a.say("بدون", "None"), "25%", "50%", "100%"], on, msgs: [Msg.Extra(steps[i]) for i in 0..4] })
+        }
+        out.push(.Soft(a.say("يُحفظ مع النتيجة كيف وصلت لحلولك، ليراه معلمك. لا يخرج شيء من جهازك إلا إذا أرسلته أنت.", "How you reached your answers is kept with the result, for your teacher. Nothing leaves this device unless you send it.")))
+        out.push(.Wide(press(a.say("ابدأ الاختبار", "Start the Exam"), .Ask(.Question { pack: a.shelf, at: 0 }), .Main)))
+    } else {
+        let next: u64 = 0
+        let open = false
+        for i in 0..p.quests.len() { if !open && !a.is_solved(p, p.quests[i]) { next = i; open = true } }
+        out.push(.Wide(press(if !open { a.say("حلها من جديد", "Practise Again") } else if next == 0 { a.say("ابدأ", "Start") } else { a.say("أكمل", "Continue") }, .Ask(.Question { pack: a.shelf, at: next }), .Main)))
+        for i in 0..p.quests.len() {
+            let q = p.quests[i].clone()
+            out.push(.Card { title: "${i + 1}. ${q.name(a.lang)}", text: q.ask.label(a.lang), done: a.is_solved(p, q), msg: .Ask(.Question { pack: a.shelf, at: i }) })
+        }
+    }
+    if p.key != "first-steps" && p.key != "read-and-fix" {
+        let row: Vec<Press> = []
+        // An exam that came from someone else keeps its questions to itself.
+        if p.mine || !p.exam { row.push(press(a.say("تعديل", "Edit"), .Draft(.Edit(a.shelf)))) }
+        if p.mine || !p.exam { row.push(press(a.say("مشاركة…", "Share…"), .Draft(.Share(a.shelf)))) }
+        row.push(press(if a.sure { a.say("حذف نهائي؟", "Delete for good?") } else { a.say("حذف", "Delete") }, .Draft(.Remove(a.shelf)), .Danger))
+        out.push(.Buttons(row))
+    } else { out.push(.Buttons([press(a.say("نسخة أعدّلها", "Make a Copy to Edit"), .Draft(.Edit(a.shelf)))])) }
+    out.push(.Wide(press(a.say("كل المجموعات", "All Sets"), .Open(.Exercises), .Quiet)))
+    out
+}
+
+priv fn App.result_rows(a: App) -> Vec<Piece> {
+    let .Some(s) = a.sit else { return [head(a.say("انتهى الاختبار", "Exam Finished")), .Wide(press(a.say("إغلاق", "Close"), .Cancel, .Main))] }
+    let good: u64 = 0
+    for w in s.works { if w.ok { good += 1 } }
+    let out: Vec<Piece> = [.Head { text: a.say("انتهى الاختبار", "Exam Finished"), side: "", hot: false }]
+    out.push(.Text(a.say("إجاباتك الصحيحة: $good من ${s.works.len()}.", "You got $good of ${s.works.len()} right.")))
+    for i in 0..s.works.len() {
+        let w = s.works[i].clone()
+        let name = "${i + 1}. ${w.quest.name(a.lang)}"
+        out.push(if w.ok { .Good(name) } else if w.done { .Bad(name) } else { .Soft(a.say("$name، لم تصل إليه", "$name, not reached")) })
+    }
+    out.push(.Soft(a.say("احفظ ملف النتيجة وأرسله لمعلمك.", "Save the result file and send it to your teacher.")))
+    out.push(.Wide(press(a.say("حفظ النتيجة…", "Save Result…"), .GiveResult, .Main)))
+    out.push(.Wide(press(a.say("إغلاق", "Close"), .LeaveSet)))
+    out
+}
+
+priv fn App.make_rows(a: App) -> Vec<Piece> {
+    let out: Vec<Piece> = [head(a.say("إنشاء أسئلة بالذكاء الاصطناعي", "Make Questions with AI"))]
+    out.push(.Text(a.say("اكتب ما تريد وانسخ الطلب، والصقه في أي ذكاء اصطناعي، ثم انسخ جوابه والصقه هنا. مسار يجرّب كل سؤال قبل أن يقبله.", "Say what you want, copy the request and paste it into any AI chat. Then copy its reply and paste it here. Masar tries every question before accepting it.")))
+    out.push(.Field(Blank { label: a.say("ما الذي تريده؟", "What do you want?"), hint: a.say("مثل: 6 تمارين على الحلقات لمبتدئ", "Such as: 6 beginner exercises on loops"), value: a.wish.clone(), slot: .Form(.Wish) }))
+    out.push(.Switch { label: a.say("اجعلها حسب مستواي وأخطائي السابقة", "Fit them to my level and past mistakes"), on: a.by_level, msg: .ByLevel })
+    out.push(.Wide(press(a.say("1. نسخ الطلب", "1. Copy the Request"), .CopyWish, .Main)))
+    out.push(.Wide(press(a.say("2. لصق النتيجة", "2. Paste the Reply"), .PasteSet)))
+    if !a.flaws.is_empty() {
+        out.push(.Bad(a.say("لم تُقبل الأسئلة. انسخ الملاحظات وأرسلها لنفس المحادثة ليصلحها.", "The questions weren’t accepted. Copy these notes and send them to the same chat to have them fixed.")))
+        for i in 0..std.num.min(a.flaws.len(), 4) { out.push(.Soft(a.flaws[i].show(a.lang))) }
+        out.push(.Wide(press(a.say("نسخ الملاحظات", "Copy the Notes"), .CopyFlaws)))
+    }
+    out.push(.Wide(press(a.say("رجوع", "Back"), .Open(.Exercises), .Quiet)))
+    out
+}
+
+priv fn App.stuck_rows(a: App) -> Vec<Piece> {
+    [
+        head(a.say("ورطت؟ عادي", "Stuck? That’s Normal"))
+        .Text(a.say("فكّر أولاً: وين تتوقع المشكلة؟ ثم انسخ السؤال وأرسله لأي ذكاء اصطناعي. سيدلك على المشكلة وما تحتاج تتعلمه، بدون أن يعطيك الحل.", "First, take a guess: where is the problem? Then copy the question and send it to any AI chat. It will point you to the problem and what to learn, without giving the answer."))
+        .Field(Blank { label: a.say("وين تتوقع المشكلة؟", "Where do you think the problem is?"), hint: a.say("مثل: شرط الحلقة", "Such as: the loop’s condition"), value: a.guess.clone(), slot: .Form(.Guess) })
+        .Wide(press(a.say("نسخ السؤال وحلي", "Copy the Question and My Chart"), .CopyStuck, .Main))
+        .Wide(press(a.say("إلغاء", "Cancel"), .Cancel, .Quiet))
+    ]
+}
+
+priv fn count_text(n: u64) -> str { if n == 0 { "" } else { "$n" } }
+
+priv fn App.draft_rows(a: App) -> Vec<Piece> {
+    let .Some(d) = a.draft else { return a.library_rows() }
+    let out: Vec<Piece> = [head(a.say("تعديل المجموعة", "Edit Set"))]
+    out.push(.Field(Blank { label: a.say("العنوان", "Title"), value: pick(d.title, a.lang), slot: .Form(.SetTitle) }))
+    out.push(.Field(Blank { label: a.say("الهدف: مهارة واحدة", "Goal: one skill"), value: pick(d.goal, a.lang), slot: .Form(.SetGoal) }))
+    out.push(.Pick { label: a.say("النوع", "Kind"), names: [a.say("تمارين", "Practice"), a.say("اختبار", "Exam")], on: if d.exam { 1 } else { 0 }, msgs: [.Draft(.Exam(false)), .Draft(.Exam(true))] })
+    out.push(.Pair { a: Blank { label: a.say("المستوى من 1 إلى 10", "Level, 1 to 10"), value: count_text(d.level), slot: .Form(.SetLevel) }, b: Blank { label: a.say("اسم الخطة، اختياري", "Plan name, optional"), value: d.plan.clone(), slot: .Form(.SetPlan) }, msg: .Dismiss })
+    let before = a.say("بدون", "None")
+    if !d.after.is_empty() { before = d.after[0].clone(); for x in a.library { if x.key == d.after[0] { before = x.name(a.lang) } } }
+    out.push(.Buttons([press(a.say("المجموعة التي قبلها: $before", "Comes after: $before"), .Draft(.Before))]))
+    if d.exam {
+        out.push(.Pair { a: Blank { label: a.say("الوقت كله بالدقائق، فارغ = بدون", "Total minutes, empty for none"), value: count_text(d.seconds / 60), slot: .Form(.SetTime) }, b: Blank { label: a.say("كم سؤالاً يُسحب، فارغ = الكل", "Questions to draw, empty for all"), value: count_text(d.pick), slot: .Form(.SetPick) }, msg: .Dismiss })
+        out.push(.Switch { label: a.say("ترتيب عشوائي لكل طالب", "Random order for each student"), on: d.shuffle, msg: .Draft(.Shuffle) })
+    }
+    out.push(.Switch { label: a.say("بعد الحل الصحيح: اسأله ماذا يعرض مخططه", "After a right answer, ask what their own chart shows"), on: d.follow_up, msg: .Draft(.FollowUp) })
+    out.push(.Line)
+    for i in 0..d.quests.len() {
+        let q = d.quests[i].clone()
+        let wrong = ""
+        for f in a.flaws { if wrong.is_empty() && f.at.starts_with("questions[$i]") { wrong = f.show(a.lang) } }
+        out.push(.Card { title: "${i + 1}. ${q.name(a.lang)}", text: if wrong.is_empty() { q.ask.label(a.lang) } else { wrong }, done: false, msg: .Draft(.Quest(i)) })
+    }
+    out.push(.Buttons([press(a.say("سؤال جديد", "New Question"), .Draft(.AddQuest)), press(a.say("فحص الأسئلة", "Check the Questions"), .Draft(.Check))]))
+    if a.checked && a.flaws.is_empty() { out.push(.Good(a.say("كل الأسئلة تعمل، والحلول تنجح في اختباراتها.", "Every question works, and each answer passes its tests."))) }
+    out.push(.Line)
+    out.push(.Wide(press(a.say("حفظ", "Save"), .Draft(.Save), .Main)))
+    out.push(.Buttons([press(a.say("إكمال لاحقاً", "Continue Later"), .Cancel), press(if a.sure { a.say("تجاهل كل التعديلات؟", "Discard every change?") } else { a.say("تجاهل التعديلات", "Discard Changes") }, .Draft(.Discard), .Danger)]))
+    out
+}
+
+priv fn trial_out(t: Trial) -> str { if !t.word.is_empty() { t.word.clone() } else { std.text.join([real_text(x) for x in t.nums], ", ") } }
+
+priv fn App.quest_rows(a: App) -> Vec<Piece> {
+    let .Some(d) = a.draft else { return a.library_rows() }
+    if a.draft_at >= d.quests.len() { return a.draft_rows() }
+    let q = d.quests[a.draft_at].clone()
+    let kinds: [Ask; 5] = [.Build, .Fix, .Complete, .Order, .Predict]
+    let on: u64 = 0
+    for i in 0..5 { if kinds[i] == q.ask { on = i } }
+    let out: Vec<Piece> = [.Head { text: a.say("السؤال ${a.draft_at + 1}", "Question ${a.draft_at + 1}"), side: "", hot: false }]
+    out.push(.Pick { label: "", names: [k.label(a.lang) for k in kinds], on, msgs: [Msg.Draft(.Ask(k)) for k in kinds] })
+    out.push(.Field(Blank { label: a.say("العنوان", "Title"), value: pick(q.title, a.lang), slot: .Form(.Title) }))
+    out.push(.Field(Blank { label: a.say("المطلوب: ماذا يقرأ وماذا يعرض", "Task: what to read and what to show"), value: pick(q.task, a.lang), slot: .Form(.Task) }))
+    let size = if q.answer is .Some(p) { p.funcs.len() - 1 + count(p.funcs[0].body) } else { 0 }
+    let first = if q.start is .Some(p) { count(p.funcs[0].body) } else { 0 }
+    out.push(.Line)
+    out.push(.Soft(if size == 0 { a.say("ارسم الحل في نافذة المخطط، ثم ارجع هنا واعتمده.", "Draw the answer in the chart window, then come back and use it.") } else { a.say("الحل محفوظ وفيه ${counted(size, "شكل واحد", "شكلان", "أشكال", "شكلاً")}.", "The answer is saved, with $size shapes.") }))
+    out.push(.Buttons([press(a.say("اعتمد المخطط المفتوح حلاً", "Use Open Chart as the Answer"), .Draft(.UseAnswer), if size == 0 { .Main } else { .Plain }), press(a.say("افتح الحل", "Open the Answer"), .Draft(.LoadAnswer))]))
+    if q.ask == .Fix || q.ask == .Complete {
+        out.push(.Soft(if first == 0 { if q.ask == .Fix { a.say("سيزرع مسار خطأ في الحل تكشفه الاختبارات، أو اختر أنت مخطط البداية.", "Masar will plant a mistake the tests catch, or choose the start chart yourself.") } else { a.say("لا يوجد مخطط يبدأ منه الطالب بعد.", "There’s no start chart for the student yet.") } } else { a.say("الطالب يبدأ من مخطط فيه ${counted(first, "شكل واحد", "شكلان", "أشكال", "شكلاً")}.", "The student starts from a chart with $first shapes.") }))
+        let row: Vec<Press> = [press(a.say("اعتمد المفتوح بداية للطالب", "Use Open Chart as the Start"), .Draft(.UseStart))]
+        if q.ask == .Fix { row.push(press(a.say("ازرع خطأ تلقائياً", "Plant a Bug for Me"), .Draft(.PlantBug))) }
+        out.push(.Buttons(row))
+    }
+    out.push(.Line)
+    for i in 0..q.trials.len() {
+        out.push(.Pair {
+            a: Blank { label: if i == 0 { a.say("القيم المدخلة، بفواصل", "Values typed in, with commas") } else { "" }, hint: "5, 3", value: std.text.join(q.trials[i].given, ", "), slot: .Form(.In(i)), code: true }
+            b: Blank { label: if i == 0 { a.say("المتوقع، فارغ = من الحل", "Expected, empty = from the answer") } else { "" }, hint: "15", value: trial_out(q.trials[i]), slot: .Form(.Out(i)) }
+            msg: .Draft(.DropTest(i))
+        })
+    }
+    if q.ask != .Predict || q.trials.is_empty() { out.push(.Buttons([press(a.say("إضافة اختبار", "Add Test"), .Draft(.AddTest))])) }
+    out.push(.Line)
+    for i in 0..q.hints.len() { out.push(.Field(Blank { label: a.say("تلميح ${i + 1}", "Hint ${i + 1}"), value: pick(q.hints[i], a.lang), slot: .Form(.Hint(i)) })) }
+    if q.hints.len() < 4 { out.push(.Buttons([press(a.say("إضافة تلميح", "Add Hint"), .Draft(.AddHint))])) }
+    out.push(.Field(Blank { label: a.say("الشرح بعد الحل الصحيح", "Explanation after a right answer"), value: pick(q.after, a.lang), slot: .Form(.After) }))
+    if q.ask != .Predict {
+        out.push(.Switch { label: a.say("لازم يستخدم حلقة", "Must use a loop"), on: q.needs.contains(.For) || q.needs.contains(.While), msg: .Draft(.Need(.For)) })
+        out.push(.Switch { label: a.say("لازم يستخدم شرطاً", "Must use an If"), on: q.needs.contains(.If), msg: .Draft(.Need(.If)) })
+    }
+    out.push(.Pair {
+        a: Blank { label: a.say("وقت السؤال بالثواني في الاختبار", "Seconds for this question in an exam"), value: count_text(q.seconds), slot: .Form(.Time) }
+        b: Blank { label: a.say("اسم النسخة البديلة، اختياري", "Version group, optional"), hint: a.say("نفس الاسم = الطالب يأخذ واحداً منها", "Same name = a student gets one of them"), value: q.group.clone(), slot: .Form(.Group) }
+        msg: .Dismiss
+    })
+    let any = false
+    for f in a.flaws { if f.at.starts_with("questions[${a.draft_at}]") { any = true; out.push(.Bad(f.show(a.lang))) } }
+    if a.checked && !any {
+        let caught = a.strong.good
+        let all = a.strong.all
+        out.push(.Good(if all == 0 { a.say("السؤال يعمل.", "The question works.") } else { a.say("السؤال يعمل، واختباراته تكشف $caught من $all أخطاء محتملة.", "The question works, and its tests catch $caught of $all likely mistakes.") }))
+    }
+    out.push(.Buttons([press(a.say("فحص السؤال", "Check the Question"), .Draft(.Check)), press(a.say("لأعلى", "Move Up"), .Draft(.MoveQuest(false))), press(a.say("لأسفل", "Move Down"), .Draft(.MoveQuest(true))), press(a.say("حذف السؤال", "Delete Question"), .Draft(.DropQuest), .Danger)]))
+    out.push(.Wide(press(a.say("تم", "Done"), .Draft(.Close), .Main)))
+    out
+}
+
+// Drawing them in the Mac window.
+
+/// The row at `i` of the open sheet.
+pub fn Form.id(f: Form, i: u64) -> ui.Id {
+    let card = ui.Id.root().child("root").child("fs").child("card")
+    card.child(if i + f.foot < f.rows.len() { "in" } else { "foot" }).child("r$i")
+}
+
+pub fn form_sheet(a: App, l: Look, f: Form, mut v: ui.View<Msg>) {
+    let tall = v.vp().h - 80.0
+    sheet(a, l, "fs", mut v, f.wide) { mut v =>
+        let split = f.rows.len() - std.num.min(f.foot, f.rows.len())
+        v.scroll("in", ui.Box { w: .Fill, h: .Hug, max_h: tall - 40.0 * f.foot.to_f32(), gap: 10.0 }) { mut v => for i in 0..split { row(a, l, "r$i", f.rows[i], mut v) } }
+        v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v => for i in split..f.rows.len() { row(a, l, "r$i", f.rows[i], mut v) } }
+    }
+}
+
+pub fn rows(a: App, l: Look, list: Vec<Piece>, mut v: ui.View<Msg>) { for i in 0..list.len() { row(a, l, "r$i", list[i], mut v) } }
+
+priv fn slot(a: App, mut v: ui.View<Msg>, l: Look, key: str, s: Blank) { entry(mut v, l, key, s.label, s.hint, a.typed_in(s), s.bad, s.code, s.slot) }
+
+pub fn row(a: App, l: Look, key: str, r: Piece, mut v: ui.View<Msg>) {
+    match r {
+        .Head { text, side, hot } => v.row(key, ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.text_box("t", text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(l.text) }))
+            if !side.is_empty() { v.row("s", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { direction: .LeftToRight }) }) { mut v => words(mut v, "t", side, 13.0, if hot { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, if hot { l.danger } else { l.soft }) } }
+        }
+        .Text(t) => plain(mut v, key, t, l.text)
+        .Soft(t) => note(mut v, l, key, t)
+        .Tip(t) => v.row(key, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            icon(mut v, "i", "lightbulb", 13.0, l.accent)
+            plain(mut v, "t", t, l.text)
+        }
+        .Bad(t) => warning(mut v, l, key, t)
+        .Good(t) => v.row(key, ui.Box { style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.over_srgb(l.panel, l.ink(.Output), 0.12)) }), h: .Hug, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
+            icon(mut v, "i", "checkmark.circle.fill", 13.0, l.ink(.Output))
+            plain(mut v, "t", t, l.text)
+        }
+        .Line => divider(mut v, l, key)
+        .Title(t) => words(mut v, key, t, 13.0, ui.FACE_SEMIBOLD, l.text)
+        .Shape(k) => v.row(key, ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            icon(mut v, "i", k.symbol(), 17.0, l.ink(k))
+            heading(mut v, l, "t", k.label(a.lang))
+        }
+        .Half(list) => v.row(key, ui.Box { h: .Hug, gap: 8.0 }) { mut v => for i in 0..list.len() { push(mut v, l, "b$i", list[i].label, list[i].weight, list[i].msg.clone(), true) } }
+        .Palette => palette(a, l, key, mut v)
+        .Code { label, lines, ltr } => v.col(key, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            words(mut v, "l", label, 12.0, ui.FACE_REGULAR, l.soft)
+            v.col("code", ui.Box { style: v.style(ui.Style { radius: 6.0, bg: .Some(l.back), direction: if ltr { .LeftToRight } else { .Inherit } }), h: .Hug, gap: 2.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                for i in 0..lines.len() { code_line(mut v, l, "l$i", lines[i], ltr) }
+            }
+        }
+        .Field(s) => slot(a, mut v, l, key, s)
+        .Pair { a: x, b: y, msg } => v.row(key, ui.Box { h: .Hug, gap: 10.0, align: .End }) { mut v =>
+            v.col("a", ui.Box { w: .Fill, h: .Hug }) { mut v => slot(a, mut v, l, "f", x) }
+            v.col("b", ui.Box { w: .Fill, h: .Hug }) { mut v => slot(a, mut v, l, "f", y) }
+            if msg != .Dismiss {
+                push(mut v, l, "x", "−", .Plain, msg.clone())
+                v.describe_label(a.say("حذف", "Remove"))
+            }
+        }
+        .Buttons(list) => v.row(key, ui.Box { h: .Hug, gap: 8.0 }) { mut v => for i in 0..list.len() { push(mut v, l, "b$i", list[i].label, list[i].weight, list[i].msg.clone()) } }
+        .Wide(p) => push(mut v, l, key, p.label, p.weight, p.msg.clone(), true)
+        .Switch { label, on, msg } => switch_row(mut v, l, key, label, on, msg.clone())
+        .Pick { label, names, on, msgs } => v.col(key, ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+            if !label.is_empty() { words(mut v, "l", label, 12.0, ui.FACE_REGULAR, l.soft) }
+            choices(mut v, l, "c", names, on) { i => msgs[i].clone() }
+        }
+        .Card { title, text, done, msg } => {
+            let st = v.style(ui.Style { radius: 8.0, bg: .Some(l.raised), hover_bg: .Some(l.line) })
+            v.row(key, ui.Box { style: st, h: .Hug, min_h: 34.0, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0) }) { mut v =>
+                v.on_click(msg.clone())
+                v.describe_label("$title، $text${if done { a.say("، محلول", ", solved") } else { "" }}")
+                v.text_box("t", title, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(l.text) }))
+                v.decorative()
+                v.text_box("n", text, .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.soft) }))
+                v.decorative()
+                if done { icon(mut v, "ok", "checkmark.circle.fill", 14.0, l.ink(.Output)) }
+            }
+        }
+    }
+}
+
+/// The rows the arrow keys stop at.
+pub fn form_choices(f: Form) -> Vec<ui.Id> {
+    let out: Vec<ui.Id> = []
+    for i in 0..f.rows.len() {
+        let id = f.id(i)
+        match f.rows[i] {
+            .Card { .. } | .Wide(_) => out.push(id)
+            .Field(_) => out.push(id.child("row").child("f"))
+            .Buttons(b) => for k in 0..b.len() { out.push(id.child("b$k")) }
+            _ => {}
+        }
+    }
+    out
+}

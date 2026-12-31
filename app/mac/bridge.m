@@ -32,6 +32,9 @@ int32_t masar_inbox(void) {
     if (!c || pipe(ends) != 0) return -1;
     for (int i = 0; i < 2; i++) { fcntl(ends[i], F_SETFL, O_NONBLOCK); fcntl(ends[i], F_SETFD, FD_CLOEXEC); }
     waiting = [NSMutableArray new];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; say(@"focus:0"); }];
+    [center addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; say(@"focus:1"); }];
     class_addMethod(c, @selector(application:openURLs:), (IMP)open_urls, "v@:@@");
     return ends[0];
 }
