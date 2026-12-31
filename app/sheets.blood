@@ -1,0 +1,99 @@
+/// The "About Masar" and "Keyboard Shortcuts" sheets.
+namespace masar
+
+pub fn about_sheet(a: App, l: Look, mut v: ui.View<Msg>) {
+    sheet(a, l, "ab", mut v) { mut v =>
+        v.col("top", ui.Box { h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            if a.bundle.is_empty() { icon(mut v, "i", "point.topleft.down.to.point.bottomright.curvepath", 40.0, l.accent) }
+            else {
+                v.icon("i", a.bundle, ui.Size { w: 76.0, h: 76.0 }, ui.IconSpec { kind: .File, pt_size: 76.0, tint: .Native })
+                v.decorative()
+            }
+            words(mut v, "n", a.say("مسار", "Masar"), 20.0, ui.FACE_SEMIBOLD, l.text)
+            words(mut v, "v", a.say("الإصدار ${iso(VERSION)}", "Version $VERSION"), 13.0, ui.FACE_REGULAR, l.soft)
+            words(mut v, "m", a.say("برمجة ${iso("Mohammed Jabali (@jabaliov)")}", "Made by Mohammed Jabali (@jabaliov)"), 13.0, ui.FACE_REGULAR, l.text)
+        }
+        divider(mut v, l, "d1")
+        let news = a.news_text()
+        if a.news == .Refused || a.news == .Fixed || a.news == .Offline { warning(mut v, l, "news", news) }
+        else if !news.is_empty() { v.text_box("news", news, .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(l.text) })) }
+        match a.news {
+            .Found => push(mut v, l, "up", a.say("تنزيل التحديث", "Download Update"), .Main, .Fetch, true)
+            .Ready => push(mut v, l, "up", a.say("إعادة التشغيل والتثبيت", "Relaunch and Install"), .Main, .Ask(.Relaunch), true)
+            .Refused | .Fixed => push(mut v, l, "up", a.say("صفحة الإصدارات", "Releases Page"), .Plain, .Visit(.Releases), true)
+            .Checking | .Fetching => {}
+            _ => push(mut v, l, "up", a.say("البحث عن تحديثات", "Check for Updates"), .Main, .CheckNews, true)
+        }
+        switch_row(mut v, l, "auto", a.say("البحث تلقائياً عند فتح البرنامج", "Check automatically when Masar opens"), a.auto_check, .AutoCheck)
+        divider(mut v, l, "d2")
+        v.row("r1", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            push(mut v, l, "home", a.say("صفحة مسار", "Website"), .Plain, .Visit(.Home), true)
+            push(mut v, l, "bug", a.say("الإبلاغ عن مشكلة", "Report a Problem"), .Plain, .Visit(.Issues), true)
+        }
+        note(mut v, l, "c", a.say("مفتوح المصدر برخصة ${iso("MIT")}. فكرته من ${iso("Flowgorithm")} لـ ${iso("Devin Cook")}، ومكتوب بلغة ${iso("Blood")}.", "Open source under the MIT License. Inspired by Flowgorithm by Devin Cook, and written in Blood."))
+        v.row("r2", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            push(mut v, l, "me", "@jabaliov", .Quiet, .Visit(.Maker), true)
+            push(mut v, l, "flow", "Flowgorithm", .Quiet, .Visit(.Flowgorithm), true)
+            push(mut v, l, "blood", "Blood", .Quiet, .Visit(.Blood), true)
+        }
+        push(mut v, l, "x", a.say("إغلاق", "Close"), .Plain, .Cancel, true)
+    }
+}
+
+struct Chord { keys: str, ar: str, en: str }
+
+priv fn chart_keys() -> Vec<Chord> {
+    [
+        Chord { keys: "← ↑ ↓ →", ar: "التنقل بين الأشكال وعلامات +", en: "Move between shapes and + signs" }
+        Chord { keys: "↩", ar: "تعديل الشكل، أو فتح دائرة الإضافة", en: "Edit the shape, or open the ring at a +" }
+        Chord { keys: "⌘↩", ar: "إضافة شكل بعد المحدد", en: "Add a shape after the selection" }
+        Chord { keys: "1 … 9", ar: "اختيار شكل من الدائرة مباشرة", en: "Choose a shape in the ring" }
+        Chord { keys: "⌫", ar: "حذف المحدد", en: "Delete the selection" }
+        Chord { keys: "⇧↑ ⇧↓", ar: "تحديد عدة أشكال", en: "Select several shapes" }
+        Chord { keys: "⌥↑ ⌥↓", ar: "نقل المحدد لأعلى أو لأسفل", en: "Move the selection up or down" }
+        Chord { keys: "⌘D", ar: "تكرار", en: "Duplicate" }
+        Chord { keys: "⌘C ⌘X ⌘V", ar: "نسخ، قص، لصق", en: "Copy, cut, paste" }
+        Chord { keys: "⌘A", ar: "تحديد كل الأشكال", en: "Select every shape" }
+        Chord { keys: "⌘Z ⇧⌘Z", ar: "تراجع، إعادة", en: "Undo, redo" }
+        Chord { keys: "esc", ar: "الخروج من الحقل أو إلغاء التحديد", en: "Leave a field, or clear the selection" }
+        Chord { keys: "⇥", ar: "الحقل أو الزر التالي", en: "Next field or button" }
+    ]
+}
+
+priv fn app_keys() -> Vec<Chord> {
+    [
+        Chord { keys: "⌘R", ar: "تشغيل أو إيقاف مؤقت", en: "Run or pause" }
+        Chord { keys: "⌘' ⌘;", ar: "خطوة، خطوة للخلف", en: "Step, step back" }
+        Chord { keys: "⌘.", ar: "إنهاء التشغيل", en: "Stop the run" }
+        Chord { keys: "⌘1 … ⌘4", ar: "الشاشة، المتغيرات، التتبع، الكود", en: "Console, Variables, Trace, Code" }
+        Chord { keys: "⌘[ ⌘]", ar: "الدالة السابقة، التالية", en: "Previous, next function" }
+        Chord { keys: "⌘= ⌘- ⌘0", ar: "تكبير، تصغير، الحجم الأصلي", en: "Zoom in, zoom out, actual size" }
+        Chord { keys: "⌘N ⌘O", ar: "جديد، فتح", en: "New, open" }
+        Chord { keys: "⌘S ⇧⌘S", ar: "حفظ، حفظ باسم", en: "Save, save as" }
+        Chord { keys: "⌘E ⌘P", ar: "تصدير، طباعة", en: "Export, print" }
+        Chord { keys: "⌘/", ar: "هذه القائمة", en: "This list" }
+    ]
+}
+
+pub fn keys_sheet(a: App, l: Look, mut v: ui.View<Msg>) {
+    sheet(a, l, "kb", mut v, 760.0) { mut v =>
+        heading(mut v, l, "h", a.say("اختصارات الكيبورد", "Keyboard Shortcuts"))
+        v.row("two", ui.Box { h: .Hug, gap: 28.0 }) { mut v =>
+            chords(a, l, "a", a.say("المخطط", "Chart"), chart_keys(), mut v)
+            chords(a, l, "b", a.say("البرنامج", "App"), app_keys(), mut v)
+        }
+        push(mut v, l, "x", a.say("إغلاق", "Close"), .Plain, .Cancel, true)
+    }
+}
+
+priv fn chords(a: App, l: Look, key: str, title: str, list: Vec<Chord>, mut v: ui.View<Msg>) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+        words(mut v, "t", title, 13.0, ui.FACE_SEMIBOLD, l.text)
+        for i in 0..list.len() {
+            v.row_ix(i, ui.Box { h: .Fixed(24.0), gap: 10.0, align: .Center }) { mut v =>
+                v.text_box("w", a.say(list[i].ar, list[i].en), .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.text) }))
+                v.row("k", ui.Box { style: v.style(ui.Style { radius: 5.0, bg: .Some(l.raised), direction: .LeftToRight }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => words(mut v, "t", list[i].keys, 12.0, ui.FACE_MEDIUM, l.text) }
+            }
+        }
+    }
+}

@@ -138,12 +138,34 @@ pub fn entry(mut v: ui.View<Msg>, l: Look, key: str, label: str, hint: str, valu
     v.col(key, ui.Box { gap: 4.0 }) { mut v =>
         if !label.is_empty() { words(mut v, "l", label, 12.0, ui.FACE_REGULAR, l.soft) }
         let st = v.style(ui.Style {
-            direction: if code { .LeftToRight } else { .Inherit }, radius: 6.0, bg: .Some(l.back), border_w: if bad { 1.5 } else { 1.0 }
-            border: .Some(if bad { l.danger } else { l.line }), color: .Some(if value.is_empty() { l.soft } else { l.text }), caret_ink: .Some(l.text), font: ui.Font.sized(13.0, if code && !has_arabic(value) && !value.is_empty() { ui.FACE_MONO } else { ui.FACE_REGULAR })
+            direction: if code { .LeftToRight } else { .Inherit }, bg: .Some(ui.Color.clear()), color: .Some(if value.is_empty() { l.soft } else { l.text }), caret_ink: .Some(l.text), font: ui.Font.sized(13.0, if code && !has_arabic(value) && !value.is_empty() { ui.FACE_MONO } else { ui.FACE_REGULAR })
             pad: ui.Insets.xy(8.0, 0.0)
         })
-        v.field("f", hint, value, ui.FieldSpec { h: .Fixed(32.0), style: st }) { move s => Msg.Edit { slot, text: s } }
-        v.describe_label(if label.is_empty() { hint } else { label })
+        let field = v.scope_id().child("row").child("f")
+        clearable(mut v, l, field, code, bad, value.is_empty(), Msg.Clear { slot, field }) { mut v =>
+            v.field("f", hint, value, ui.FieldSpec { h: .Fixed(30.0), style: st }) { move s => Msg.Edit { slot, text: s } }
+            v.describe_label(if label.is_empty() { hint } else { label })
+            v.on_key(.Enter, ui.Mods {}, .Settle)
+            v.on_key(.Escape, ui.Mods {}, .Settle)
+        }
+    }
+}
+
+/// The frame around a text field, with an × at its end while there's text to clear.
+pub fn clearable(mut v: ui.View<Msg>, l: Look, field: ui.Id, ltr: bool, bad: bool, empty: bool, move clear: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let frame = v.style(ui.Style {
+        direction: if ltr { .LeftToRight } else { .Inherit }, radius: 6.0, bg: .Some(l.back), border_w: if bad { 1.5 } else { 1.0 }
+        border: .Some(if bad { l.danger } else { l.line }), focus_for: field
+    })
+    v.row("row", ui.Box { style: frame, w: .Fill, h: .Fixed(32.0), pad: ui.Insets.all(1.0), align: .Center }) { mut v =>
+        body(mut v)
+        if !empty {
+            v.col("x", ui.Box { style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.raised) }), w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+                v.on_click(move clear)
+                v.describe_label("مسح / Clear")
+                icon(mut v, "i", "xmark.circle.fill", 13.0, l.soft)
+            }
+        }
     }
 }
 

@@ -16,7 +16,19 @@ fn rig() -> Rig {
     r
 }
 
-fn Rig.show(mut r: Rig) { let _ = r.scene.step_with(r.app, mut r.shell, ui.OutlineText {}, draw) }
+fn Rig.show(mut r: Rig) {
+    r.scene.invalidate()
+    let _ = r.scene.step_with(r.app, mut r.shell, ui.OutlineText {}, draw)
+    // The window loop puts the ring where its + is; so does this.
+    let .Some(g) = r.app.ring else { return }
+    let assert .Some(id) = r.app.plus_id(g)
+    if r.app.place_ring(r.scene.rect_of(id)) { r.scene.invalidate(); let _ = r.scene.step_with(r.app, mut r.shell, ui.OutlineText {}, draw) }
+}
+
+fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    r.scene.input_with(mut r.app, ui.Input.Key { key, mods }, draw, react)
+    r.show()
+}
 
 fn Rig.press(mut r: Rig, x: f32, y: f32) {
     r.scene.input_with(mut r.app, ui.Input.Down { x, y }, draw, react)
@@ -54,7 +66,10 @@ test "a chart is built and run with clicks and typing alone" {
     let ox = b.x + (b.w - c.w) / 2.0
     r.press(ox + c.plus[1].x, b.y + c.plus[1].y)
     assert r.app.sel == .Place(Gap { at: 1 })
-    r.add(.Input)
+    // Pressing a + opens the ring around it.
+    assert r.app.ring == .Some(Gap { at: 1 })
+    r.click(ring_item(2))
+    assert r.app.ring is .None
     r.fill("n")
     assert r.app.code.issues.is_empty()
     r.tool("run")
@@ -287,4 +302,225 @@ test "the first launch follows the Mac's language" {
     assert mac_speaks_arabic("(\n    \"ar-SA\",\n    \"en-SA\"\n)")
     assert !mac_speaks_arabic("(\n    \"en-GB\",\n    \"ar-SA\"\n)")
     assert !mac_speaks_arabic("")
+}
+
+test "a whole program is written, edited and deleted from the keyboard" {
+    let r = rig()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r.app, .Settle, mut cmds)
+    r.scene.input_with(mut r.app, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw, react)
+    r.show()
+    assert r.app.sel == .Place(Gap {})
+    // Return opens the ring, arrows turn it, Return adds.
+    r.key(.Enter)
+    assert r.app.ring == .Some(Gap {}) && r.app.ring_at is .Some(_)
+    r.key(.Right)
+    r.key(.Left)
+    r.key(.Enter)
+    assert r.app.ring is .None && r.app.program.funcs[0].body[0].kind == .Declare
+    // The cursor is in the first field; Return goes back to the chart with the shape still selected.
+    r.fill("n")
+    r.key(.Enter)
+    assert r.app.sel == .Shape(r.app.program.funcs[0].body[0].id)
+    r.key(.Enter, ui.Mods { cmd: true })
+    assert r.app.ring == .Some(Gap { at: 1 })
+    r.key(.Char { ch: '4' })
+    assert r.app.program.funcs[0].body[1].kind == .Output
+    // In a field, Backspace belongs to the text.
+    r.fill("nn")
+    r.key(.Backspace)
+    assert r.app.program.funcs[0].body.len() == 2 && r.app.program.funcs[0].body[1].a == "n"
+    r.key(.Escape)
+    assert r.app.sel is .Shape(_)
+    r.key(.Backspace)
+    assert r.app.program.funcs[0].body.len() == 1 && r.app.sel == .Place(Gap { at: 1 })
+    // At a +, the first Backspace only selects the shape above; the next one deletes it.
+    r.key(.Backspace)
+    assert r.app.program.funcs[0].body.len() == 1
+    r.key(.Backspace)
+    assert r.app.program.funcs[0].body.is_empty()
+}
+
+fn middle_of(c: Chart, id: u64) -> f32 {
+    for s in c.spots { if s.id == id { return s.x + s.w / 2.0 } }
+    0.0
+}
+
+test "arrows go where the chart shows, into branches and out" {
+    let r = rig()
+    r.load(sketch("int x\nif x > 1\n  out 1\n  out 2\nelse\n  out 3\nout 4"))
+    let body = r.app.program.funcs[0].body.clone()
+    let choice = body[1].clone()
+    r.app.sel = .Shape(choice.id)
+    let c = chart_of(r.app.program.funcs[0], .Arabic)
+    r.key(.Right)
+    assert r.app.sel == .Shape(choice.body[0].id) && middle_of(c, choice.body[0].id) > middle_of(c, choice.id)
+    r.key(.Down)
+    assert r.app.sel == .Shape(choice.body[1].id)
+    r.key(.Left)
+    assert r.app.sel == .Shape(choice.id)
+    r.key(.Left)
+    assert r.app.sel == .Shape(choice.other[0].id) && middle_of(c, choice.other[0].id) < middle_of(c, choice.id)
+    // Down past the end of a branch: its last +, then the shape after the choice.
+    r.key(.Down)
+    assert r.app.sel == .Place(Gap { owner: choice.id, arm: .Other, at: 1 })
+    r.key(.Down)
+    assert r.app.sel == .Shape(body[2].id)
+    r.key(.Up)
+    r.key(.Up)
+    assert r.app.sel == .Shape(body[0].id)
+    r.key(.Up)
+    assert r.app.sel == .Place(Gap {})
+}
+
+test "every gap and shape can be reached with the arrows" {
+    let r = rig()
+    r.load(sketch("int x\nwhile x < 3\n  if x > 1\n    out 1\n  else\n    out 2\n  set x; x + 1\nout x"))
+    let body = r.app.program.funcs[0].body.clone()
+    let seen: Vec<Sel> = [.Function]
+    let i: u64 = 0
+    while i < seen.len() {
+        for way in [Way.Up, Way.Down, Way.Left, Way.Right] {
+            let next = walk(body, seen[i], way)
+            if !seen.contains(next) { seen.push(next) }
+        }
+        i += 1
+    }
+    for s in chart_of(r.app.program.funcs[0], .Arabic).spots { if !s.cap { assert seen.contains(.Shape(s.id)) } }
+    // Empty branches and list ends are where new shapes go.
+    assert seen.contains(.Place(Gap { at: 3 })) && seen.contains(.Place(Gap { owner: body[1].id, at: 2 }))
+}
+
+test "Shift and arrows select several shapes, and Option moves them" {
+    let r = rig()
+    r.load(sketch("int x\nset x; 1\nout x"))
+    let ids: Vec<u64> = [s.id for s in r.app.program.funcs[0].body]
+    r.app.sel = .Shape(ids[0])
+    r.key(.Down, ui.Mods { shift: true })
+    assert r.app.picked() == [ids[0], ids[1]]
+    r.key(.Down, ui.Mods { opt: true })
+    assert [s.id for s in r.app.program.funcs[0].body] == [ids[2], ids[0], ids[1]]
+    r.key(.Up, ui.Mods { shift: true })
+    assert r.app.picked() == [ids[0]]
+    r.key(.Delete)
+    assert r.app.program.funcs[0].body.len() == 2
+}
+
+test "the ring stays inside the window and its items never overlap" {
+    let r = rig()
+    for at in [(700.0f32, 90.0f32), (3.0, 795.0), (1236.0, 2.0), (600.0, 400.0)] {
+        r.app.ring = .Some(Gap {})
+        r.app.ring_at = .Some(at)
+        r.scene.invalidate()
+        let _ = r.scene.step_with(r.app, mut r.shell, ui.OutlineText {}, draw)
+        let boxes: Vec<ui.Rect> = []
+        for i in 0..ring_kinds().len() {
+            let assert .Some(b) = r.scene.rect_of(ring_item(i))
+            assert b.x >= 0.0 && b.y >= 0.0 && b.x + b.w <= 1240.0 && b.y + b.h <= 800.0
+            for o in boxes { assert b.x + 0.5 >= o.x + o.w || o.x + 0.5 >= b.x + b.w || b.y + 0.5 >= o.y + o.h || o.y + 0.5 >= b.y + b.h }
+            boxes.push(b)
+        }
+    }
+}
+
+test "Escape and a click outside close the ring and keep the +" {
+    let r = rig()
+    r.app.sel = .Place(Gap {})
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r.app, .Enter, mut cmds)
+    r.show()
+    r.key(.Escape)
+    assert r.app.ring is .None && r.app.sel == .Place(Gap {})
+    update(mut r.app, .Enter, mut cmds)
+    r.show()
+    r.press(5.0, 795.0)
+    assert r.app.ring is .None && r.app.program.funcs[0].body.is_empty()
+}
+
+test "the × empties a field, keeps the cursor there, and undoes" {
+    let r = rig()
+    r.add(.Output)
+    let box = field_id()
+    let row = page().child("page").child("main").child("side").child("in").child("fa").child("row")
+    assert r.scene.rect_of(row.child("x")) is .None
+    r.fill("hello")
+    r.click(row.child("x"))
+    assert r.app.program.funcs[0].body[0].a == "" && r.scene.focused() == box
+    assert r.scene.rect_of(row.child("x")) is .None
+    r.fill("bye")
+    assert r.app.program.funcs[0].body[0].a == "bye"
+    r.tool("undo")
+    assert r.app.program.funcs[0].body[0].a == "hello"
+}
+
+test "the × empties an answer" {
+    let r = rig()
+    r.load(sketch("int n\nin n"))
+    r.tool("run")
+    let cmds = ui.Cmds.new<Msg>()
+    for _ in 0..5 { update(mut r.app, .Tick, mut cmds) }
+    r.show()
+    update(mut r.app, .Typed("12"), mut cmds)
+    r.tool("dark")
+    let field = answer_id()
+    assert r.scene.rect_of(field) is .Some(_)
+    r.click(page().child("page").child("main").child("out").child("ask").child("box").child("a").child("row").child("x"))
+    assert r.app.answer == "" && r.app.waiting() && r.scene.focused() == field
+}
+
+test "Escape closes every sheet, and arrows move between its choices" {
+    let r = rig()
+    for s in [Sheet.Examples, Sheet.Exercises, Sheet.Export, Sheet.About, Sheet.Keys] {
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut r.app, .Open(s), mut cmds)
+        r.show()
+        for id in r.app.sheet_choices() { assert r.scene.rect_of(id) is .Some(_) }
+        r.key(.Down)
+        assert r.scene.focused() == r.app.sheet_choices()[r.app.row]
+        r.key(.Escape)
+        assert r.app.sheet == .None
+    }
+}
+
+test "only a later version counts as news" {
+    assert newer("0.4.1", "0.4.0") && newer("1.0.0", "0.9.9") && newer("v0.10.0", "0.9.0")
+    assert !newer("0.4.0", "0.4.0") && !newer("0.3.9", "0.4.0") && !newer("latest", "0.4.0") && !newer("0.5", "0.4.0")
+    let a = App.new()
+    let assert .Some(m) = heard(mut a, "news:version:99.0.0")
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, m, mut cmds)
+    assert a.news == .Found && a.latest == "99.0.0"
+    // A check nobody asked for stays silent when there's nothing to say.
+    a.quiet = true
+    update(mut a, .Heard(.Offline), mut cmds)
+    assert a.news == .Unknown
+}
+
+test "recent files keep the newest first, once each" {
+    let a = App.new()
+    for p in ["/a", "/b", "/a", "/c"] { a.recall(p) }
+    assert a.recent == ["/c", "/a", "/b"]
+    for i in 0..20 { a.recall("/n$i") }
+    assert a.recent.len() == 8 && a.recent[0] == "/n19"
+}
+
+test "every command in the Mac's menus does something" {
+    let a = App.new()
+    for name in ["about", "updates", "keys", "examples", "exercises", "export", "new", "open", "save", "saveas", "print", "forget", "add", "edit", "duplicate", "delete", "up", "down", "cut", "copy", "paste", "function", "previous", "next", "run", "step", "back", "stop", "larger", "smaller", "actual", "dark", "language", "home", "issues", "recent:0", "panel:0", "panel:3"] {
+        assert a.command(name) is .Some(_)
+    }
+    assert a.command("nonsense") is .None
+}
+
+test "a right click selects the shape and asks for its menu" {
+    let r = rig()
+    r.load(sketch("int x\nset x; 1\nout x"))
+    let id = r.app.program.funcs[0].body[1].id
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r.app, .MenuOn(id), mut cmds)
+    assert r.app.sel == .Shape(id) && r.app.want == .Menu
+    // Inside a group, the whole group stays selected.
+    update(mut r.app, .SelectAll, mut cmds)
+    update(mut r.app, .MenuOn(id), mut cmds)
+    assert r.app.many() == 3
 }

@@ -12,7 +12,9 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>) {
     })
     sh.on_close(.Ask(.Quit))
     sh.on_quit(.Ask(.Quit))
-    if a.inbox >= 0 { sh.fd(a.inbox, .Arrived) }
+    if a.inbox >= 0 { sh.fd(a.inbox, .Inbox) }
+    if !a.notice.is_empty() { sh.every("notice", std.time.millis(6000), .Dismiss) }
+    if a.dirty { sh.every("keep", std.time.millis(5000), .Keep) }
     if a.playing && !a.waiting() { sh.every("run", std.time.millis(a.pace.delay().to_i64()), .Tick) }
 }
 
@@ -29,7 +31,7 @@ priv fn setting(domain: str, key: str) -> str needs { std.sys.Process } {
 
 priv fn keep(key: str, value: str) needs { std.sys.Process } {
     let cmd = std.sys.command("/usr/bin/defaults")
-    cmd.args = ["write", PREFS, key.clone(), value.clone()]
+    cmd.args = ["write", PREFS, key.clone(), "-string", value.clone()]
     // Forgetting a preference must never get in the way of the chart.
     let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
 }
@@ -51,6 +53,8 @@ priv fn restore(mut a: App) needs { std.sys.Process } {
     let spoken = setting(PREFS, "language")
     let arabic = if spoken.is_empty() { mac_speaks_arabic(setting("-g", "AppleLanguages")) } else { spoken == "ar" }
     a.lang = if arabic { .Arabic } else { .English }
+    a.auto_check = setting(PREFS, "updates") != "off"
+    for p in setting(PREFS, "recent").lines() { if p.starts_with("/") { a.recent.push(p.clone()) } }
     let known = [l.key.clone() for l in lessons()]
     for key in setting(PREFS, "solved").split(",") { if known.contains(key) && !a.solved.contains(key) { a.solved.push(key.clone()) } }
 }
@@ -59,6 +63,36 @@ priv fn read(mut a: App, path: str) needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) catch { _ => { a.notice = a.say("تعذر فتح الملف.", "The file couldn’t be opened."); return } }
     let p = load(bytes) catch { e => { a.notice = e.message(a.lang); return } }
     a.open(p, path)
+    a.recall(path)
+}
+
+/// Where unsaved work is kept, in case the app stops before it's saved.
+priv fn draft_path() -> Option<str> needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    .Some("$home/Library/Application Support/Masar/Unsaved.fprg")
+}
+
+priv fn keep_draft(a: App) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = draft_path() else { return }
+    // Losing the safety copy must never interrupt the work itself.
+    let _: Option<()> = try std.sys.Fs.make_dir_all(std.path.parent(path) catch { NotFound => return })
+    let _: Option<()> = try std.sys.Fs.write_atomic(path, save(a.program))
+}
+
+priv fn drop_draft() needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = draft_path() else { return }
+    // It usually isn't there.
+    let _: Option<()> = try std.sys.Fs.remove(path)
+}
+
+/// Brings back work the app stopped without saving.
+priv fn recover(mut a: App) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = draft_path() else { return }
+    let bytes = std.sys.Fs.read(path) catch { _ => return }
+    let p = load(bytes) catch { _ => return }
+    a.open(p, "")
+    a.dirty = true
+    a.notice = a.say("استرجعنا مخططك الذي لم يُحفظ.", "Your unsaved flowchart is back.")
 }
 
 /// Whether the chart is safely on disk afterwards.
@@ -71,8 +105,9 @@ priv fn write(mut a: App, elsewhere: bool) -> bool needs { std.sys.Fs, ui.deskto
         path = chosen
     }
     std.sys.Fs.write_atomic(path, save(a.program)) catch { _ => { a.notice = a.say("تعذر حفظ الملف. جرّب مكاناً آخر.", "The file couldn’t be saved. Try another place."); return false } }
-    a.path = path
+    a.path = path.clone()
     a.dirty = false
+    a.recall(path)
     true
 }
 
@@ -93,27 +128,66 @@ priv fn export(mut a: App, pdf: bool) needs { ui.desktop.Host, Bridge } {
     a.notice = if failed == 0 { a.say("حُفظ المخطط.", "The flowchart was saved.") } else { a.say("تعذر حفظ المخطط. جرّب مكاناً آخر.", "The flowchart couldn’t be saved. Try another place.") }
 }
 
-/// Opens the file Finder handed over, if there is one.
-priv fn receive(mut a: App) needs { std.sys.Fs, Bridge } {
-    let room: Vec<u8> = Vec.filled(4096, 0)
-    let n = Bridge.take(mut room)
-    if n <= 0 { return }
-    let path = std.text.from_utf8(room.slice(0, n.to_u64())) catch { _ => return }
-    read(mut a, path)
+/// Copies or prints the chart.
+priv fn hand_over(mut a: App, print: bool) needs { Bridge } {
+    let data: Vec<u8> = []
+    if print { data = pages(a.program, a.lang) }
+    else {
+        data = std.bytes.of_str(picture(a.program.funcs[a.func], if a.func == 0 { a.program.title.trim() } else { "" }, a.lang))
+        data.push(0)
+    }
+    if Bridge.draw(data, std.bytes.of_str(""), if print { 3 } else { 2 }) != 0 { a.notice = if print { a.say("تعذرت الطباعة.", "The flowchart couldn’t be printed.") } else { a.say("تعذر نسخ الصورة.", "The picture couldn’t be copied.") } }
 }
 
-priv fn reveal(mut r: ui.app.Runner<Win, Msg>, a: App, id: u64) {
+priv fn text_from(room: Vec<u8>, n: i32) -> str {
+    if n <= 0 { return "" }
+    std.text.from_utf8(room.slice(0, n.to_u64())) catch { _ => "" }
+}
+
+/// Turns one line from the Mac side into what it asks for.
+fn heard(mut a: App, line: str) -> Option<Msg> {
+    if line.starts_with("file:") { a.arrived = line[5..line.len()].clone(); return .Some(.Arrived) }
+    if line.starts_with("menu:") {
+        // A sheet has the window to itself until it's closed.
+        if a.asking is .Some(_) { return .None }
+        return a.command(line[5..line.len()])
+    }
+    if line.starts_with("news:version:") {
+        let v = line[13..line.len()].clone()
+        if !newer(v, VERSION) { return .Some(.Heard(.Newest)) }
+        a.latest = v
+        return .Some(.Heard(.Found))
+    }
+    match line { "news:offline" => .Some(.Heard(.Offline)), "news:ready" => .Some(.Heard(.Ready)), "news:refused" => .Some(.Heard(.Refused)), "news:fixed" => .Some(.Heard(.Fixed)), _ => .None }
+}
+
+/// Follows the + with the ring while it's open. True when it moved.
+priv fn follow_ring(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool {
+    let .Some(g) = a.ring else { return false }
+    let .Some(id) = a.plus_id(g) else { a.ring = .None; return true }
+    let .Some(ix) = r.find_slot(.Main) else { return false }
+    let moved = false
+    let leased = r.take_slot(ix)
+    if move leased is .Some(slot) {
+        defer r.restore_slot(ix, move slot)
+        moved = a.place_ring(slot.session.scene.rect_of(id))
+    }
+    moved
+}
+
+priv fn reveal(mut r: ui.app.Runner<Win, Msg>, mut a: App, sel: Sel) {
     let now = r.now_ns()
     let .Some(ix) = r.find_slot(.Main) else { return }
     let leased = r.take_slot(ix)
     if move leased is .Some(slot) {
         defer r.restore_slot(ix, move slot)
         let tall = if slot.session.scene.rect_of(chart_id()) is .Some(b) { b.h } else { slot.session.scene.slab.v.vp().h - 102.0 }
-        let by = a.nudge(id, slot.session.scene.slab.v.vp().w, tall, slot.session.scene.scroll_of(chart_id()))
+        a.pan_to(sel, slot.session.scene.slab.v.vp().w)
+        let by = a.nudge(sel, slot.session.scene.slab.v.vp().w, tall, slot.session.scene.scroll_of(chart_id()))
         let most = std.num.max(chart_of(a.program.funcs[a.func], a.lang).h * a.scale(chart_of(a.program.funcs[a.func], a.lang), slot.session.scene.slab.v.vp().w) - tall, 0.0)
         if by != 0.0 { let _ = slot.session.scene.eph.scroll_by(chart_id(), by, most, now) }
         // The matching line of code follows along.
-        let line = a.line_of(id)
+        let line = if sel is .Shape(id) { a.line_of(id) } else { Option<u64>.None }
         if a.panel != .Source || line is .None { return }
         let row = source_id().child("in").index(line ?? 0)
         let .Some(shown) = slot.session.scene.rect_of(source_id()) else { return }
@@ -126,21 +200,42 @@ priv fn reveal(mut r: ui.app.Runner<Win, Msg>, a: App, id: u64) {
     r.invalidate_all()
 }
 
-priv fn window(mut a: App) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, Bridge } {
+priv fn window(mut a: App, live: bool) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.sys.Env, Bridge } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
     a.inbox = Bridge.inbox()
+    let room: Vec<u8> = Vec.filled(4096, 0)
+    let size = Bridge.bundle(mut room)
+    a.bundle = text_from(room, size)
     let was = (a.dark, a.lang)
+    let auto_was = a.auto_check
+    let recent = a.recent.clone()
+    let menus: Option<(Speech, Vec<str>)> = .None
+    let kept: u64 = if a.dirty { std.u64.MAX } else { 0 }
+    let started = false
     let solved = a.solved.len()
-    let shown: (u64, u64) = (0, 0)
+    let shown: (u64, Sel) = (0, .Function)
     while r.next(mut a, shell, { _, s, mut v => draw(s, mut v) }, update) {
         // Keep the shape in question on screen as a run moves or a mistake is picked.
-        let here = (a.func, if a.vm is .Some(_) { a.current() } else if a.sel is .Shape(id) { id } else { 0 })
+        let here = (a.func, if a.vm is .Some(_) && a.current() != 0 { Sel.Shape(a.current()) } else { a.sel })
         if here != shown {
             shown = here
-            if here.1 != 0 { reveal(mut r, a, here.1) }
+            if here.1 != .Function { reveal(mut r, mut a, here.1) }
         }
+        if follow_ring(mut r, mut a) { r.invalidate_all(); r.wake_now() }
+        if live && (menus is .None || menus != .Some((a.lang, a.recent.clone()))) {
+            menus = .Some((a.lang, a.recent.clone()))
+            Bridge.menus(if a.lang == .Arabic { 1 } else { 0 }, std.bytes.of_str(std.text.join(a.recent, "\n")))
+        }
+        if !started {
+            started = true
+            let _ = r.send(mut a, .Main, .Settle, update)
+            if live && a.auto_check { a.quiet = true; Bridge.check() }
+        }
+        if a.recent != recent { recent = a.recent.clone(); keep("recent", std.text.join(a.recent, "\n")) }
+        if a.auto_check != auto_was { auto_was = a.auto_check; keep("updates", if auto_was { "on" } else { "off" }) }
+        if live && kept != 0 && !a.dirty { kept = 0; drop_draft() }
         if a.dark != was.0 { keep("look", if a.dark { "dark" } else { "light" }) }
         if a.lang != was.1 { keep("language", if a.lang == .English { "en" } else { "ar" }) }
         was = (a.dark, a.lang)
@@ -152,7 +247,27 @@ priv fn window(mut a: App) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys
                 let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { allowed_extensions: ["fprg"] }) catch { _ => { a.notice = a.say("تعذر فتح نافذة اختيار الملف.", "The file window couldn’t be opened."); .None } }
                 if picked is .Some(paths) { if paths.len() > 0 { read(mut a, paths[0]) } }
             }
-            .Arrived => receive(mut a)
+            .Inbox => {
+                let n = Bridge.take(mut room)
+                if heard(mut a, text_from(room, n)) is .Some(m) { let _ = r.send(mut a, .Main, m, update) }
+            }
+            .Arrived => { let path = a.arrived.clone(); read(mut a, path) }
+            .Recent(i) => if i < a.recent.len() {
+                let path = a.recent[i].clone()
+                read(mut a, path)
+                if a.path != path { a.recent = [p.clone() for p in a.recent if p != path] }
+            }
+            .Draft => if live && kept != a.edits { kept = a.edits; keep_draft(a) }
+            .Menu => Bridge.popup(if a.lang == .Arabic { 1 } else { 0 }, if a.many() == 1 { 1 } else { 0 }, if a.clip.is_empty() { 0 } else { 1 })
+            .Check => Bridge.check()
+            .Fetch => Bridge.fetch(std.bytes.of_str(a.latest))
+            .Visit(p) => Bridge.visit(p.code())
+            .Relaunch => {
+                if Bridge.swap(std.bytes.of_str(a.path)) == 0 { let _ = r.send(mut a, .Main, .Go(.Quit), update) }
+                else { a.news = .Fixed; a.sheet = .About }
+            }
+            .Clip => hand_over(mut a, false)
+            .Print => hand_over(mut a, true)
             .Picture => export(mut a, false)
             .Pages => export(mut a, true)
             .Save => { let _ = write(mut a, false) }
@@ -166,6 +281,8 @@ priv fn window(mut a: App) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys
         r.invalidate_all()
         r.wake_now()
     }
+    // Quitting is a choice: whatever was unsaved has been asked about.
+    if live { drop_draft() }
     0
 }
 
@@ -174,6 +291,8 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
     if args.len() > 0 && args[0].starts_with("--") { provide { Bridge } { return command_line(args)? } }
     let a = App.new()
     restore(mut a)
-    if args.len() > 0 { read(mut a, args[0]) }
-    provide { ui.WindowHost, Bridge, ui.desktop.DesktopSys, ui.desktop.Host.Live } { window(mut a) }
+    // Extra arguments come from tests and pictures, which must not touch the person's own work.
+    let live = args.len() <= 1
+    if args.len() > 0 { read(mut a, args[0]) } else { recover(mut a) }
+    provide { ui.WindowHost, Bridge, ui.desktop.DesktopSys, ui.desktop.Host.Live } { window(mut a, live) }
 }

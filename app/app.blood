@@ -9,14 +9,14 @@ pub enum Panel { Console, Values, Trace, Source }
 
 /// One editable text in the inspector.
 @derive(Copy, Eq, Show)
-pub enum Part { A, B, C, D, FuncName, RetVar, Param(u64), Title }
+pub enum Part { A, B, C, D, FuncName, RetVar, Param(u64), Title, Author }
 
 @derive(Copy, Eq, Show)
-pub enum Then { New, Open, Example(u64), Exercise(u64), Arrived, Quit }
+pub enum Then { New, Open, Example(u64), Exercise(u64), Recent(u64), Arrived, Relaunch, Quit }
 
 /// The sheet covering the window, if any.
 @derive(Copy, Eq, Show)
-pub enum Sheet { None, Examples, Exercises, Export }
+pub enum Sheet { None, Examples, Exercises, Export, About, Keys }
 
 /// Where a dragged shape is, in chart coordinates.
 @derive(Copy, Eq, Show)
@@ -27,7 +27,7 @@ pub struct Row { step: u64, unit: u64, id: u64, cells: Vec<str>, hot: Vec<bool> 
 
 /// Work the window loop does, because it needs files or dialogs.
 @derive(Copy, Eq, Show)
-pub enum Want { Nothing, Open, Arrived, Save, SaveAs, SaveThen(Then), Copy, Picture, Pages }
+pub enum Want { Nothing, Open, Inbox, Arrived, Recent(u64), Save, SaveAs, SaveThen(Then), Copy, Picture, Pages, Clip, Print, Draft, Menu, Check, Fetch, Relaunch, Visit(Page) }
 
 @derive(Copy, Eq, Show)
 pub enum Pace { Slow, Medium, Fast, Instant }
@@ -94,6 +94,43 @@ pub enum Msg {
     SaveAs
     Dismiss
     Escape
+    /// An arrow key on the chart.
+    Walk(Way)
+    /// Shift and an arrow: grows or shrinks the selection.
+    Grow(bool)
+    /// Backspace, or forward delete when true.
+    Wipe(bool)
+    /// Return: edits the selected shape, or opens the ring at the selected +.
+    Enter
+    /// Opens the ring of shapes at a +.
+    Ring(Gap)
+    /// Opens the ring just after the selection.
+    RingHere
+    /// Moves the ring's highlight.
+    Spin(i64)
+    /// Leaves a text field for the chart.
+    Settle
+    Clear { slot: Part, field: ui.Id }
+    ClearAnswer
+    /// Next or previous function.
+    Turn(bool)
+    /// Right-click on a shape.
+    MenuOn(u64)
+    /// Something waits in the Mac side's queue.
+    Inbox
+    /// Time to keep a copy of unsaved work.
+    Keep
+    ClipPicture
+    Print
+    /// Moves between the choices of a sheet.
+    Choose(bool)
+    CheckNews
+    Fetch
+    Heard(News)
+    AutoCheck
+    /// Clears the list of recent files.
+    Forget
+    Visit(Page)
 }
 
 pub struct App {
@@ -136,6 +173,24 @@ pub struct App {
     want: Want = .Nothing
     runs: u64 = 0
     quitting: bool = false
+    /// The + whose ring of shapes is open, where it is in the window, and the highlighted item.
+    ring: Option<Gap> = .None
+    ring_at: Option<(f32, f32)> = .None
+    spin: u64 = 0
+    /// The highlighted choice of the open sheet.
+    row: u64 = 0
+    /// The app's folder, for its icon; empty outside a bundle.
+    bundle: str = ""
+    news: News = .Unknown
+    /// Whether the check under way was the app's own idea, so finding nothing needs no message.
+    quiet: bool = false
+    latest: str = ""
+    auto_check: bool = true
+    recent: Vec<str> = []
+    /// The file Finder handed over last.
+    arrived: str = ""
+    /// Counts changes, so an unchanged chart isn't written again.
+    edits: u64 = 0
     /// Turns readable when Finder hands over a file; -1 without one.
     inbox: i32 = -1
 }
@@ -162,6 +217,7 @@ pub fn App.open(mut a: App, move p: Program, path: str) {
     a.program = p
     a.path = path.clone()
     a.dirty = false
+    a.ring = .None
     a.func = 0
     a.sel = .Function
     a.past.clear()
@@ -190,6 +246,8 @@ priv fn App.mark(mut a: App) {
     a.past.push(a.program.clone())
     a.future.clear()
     a.dirty = true
+    a.edits += 1
+    a.ring = .None
     a.typing = .None
     a.verdicts.clear()
     a.halt()
@@ -393,9 +451,11 @@ priv fn App.edit(mut a: App, slot: Part, text: str) {
         a.mark()
         a.typing = .Some((who, slot))
     }
+    a.edits += 1
     let f = a.func
     match slot {
         .Title => a.program.title = text.clone()
+        .Author => a.program.author = text.clone()
         .FuncName => if f > 0 { a.rename(text) }
         .RetVar => a.program.funcs[f].ret_var = text.clone()
         .Param(i) => if i < a.program.funcs[f].params.len() { a.program.funcs[f].params[i].name = text.clone() }
@@ -426,6 +486,7 @@ priv fn App.fresh_name(a: App) -> str {
 /// Leaves the document only after asking about unsaved work.
 priv fn App.leave(mut a: App, then: Then) {
     a.sheet = .None
+    a.ring = .None
     if a.dirty { a.asking = .Some(then); return }
     a.go(then)
 }
@@ -447,17 +508,20 @@ priv fn App.go(mut a: App, then: Then) {
             let list = lessons()
             if i < list.len() { a.open(list[i].start(a.lang), ""); a.sel = .Place(Gap {}) }
         }
+        .Recent(i) => a.want = .Recent(i)
         .Arrived => a.want = .Arrived
+        .Relaunch => a.want = .Relaunch
         .Quit => a.quitting = true
     }
 }
 
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .Pick(sel) => { a.sel = sel; a.tail = 0; a.typing = .None; a.sheet = .None }
+        .Pick(sel) => { a.sel = sel; a.tail = 0; a.typing = .None; a.sheet = .None; a.ring = .None; cmds.focus(plane_id()) }
         .Extend(id) => {
             a.typing = .None
             if a.sel is .Shape(_) { a.tail = id } else { a.sel = .Shape(id); a.tail = 0 }
+            cmds.focus(plane_id())
         }
         .SelectAll => { a.typing = .None; a.select(a.program.funcs[a.func].body.clone()) }
         .CopyShapes => {
@@ -514,8 +578,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let s = a.program.make(kind)
             let id = s.id
             if insert(mut a.program.funcs[a.func].body, gap, s) { a.sel = .Shape(id) }
+            a.ring = .None
             a.compile()
-            if kind != .Break { cmds.focus(field_id()) }
+            cmds.focus(if kind == .Break { plane_id() } else { field_id() })
         }
         .Edit { slot, text } => a.edit(slot, text)
         .SetType(ty) => { if a.selected() is .Some(s) { a.mark(); s.ty = ty; a.change(s) } }
@@ -525,7 +590,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.kind == .Declare && s.b.is_empty() { s.b = "10" }
             a.change(s)
         } }
-        .Delete => a.erase()
+        .Delete => { a.erase(); cmds.focus(plane_id()) }
         .Move(down) => {
             let .Shape(id) = a.sel else { return }
             if a.many() > 1 {
@@ -623,23 +688,141 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Pan(dx) => a.pan = a.pan + dx
         .Dark => a.dark = !a.dark
         .Speech => { a.verdicts.clear(); a.lang = if a.lang == .Arabic { .English } else { .Arabic } }
-        .Open(s) => a.sheet = if a.sheet == s { .None } else { s }
-        .Ask(then) => a.leave(then)
+        .Open(s) => {
+            a.ring = .None
+            a.sheet = if a.sheet == s { .None } else { s }
+            a.row = 0
+            let ids = a.sheet_choices()
+            cmds.focus(if ids.is_empty() { plane_id() } else { ids[0] })
+        }
+        .Choose(down) => {
+            let ids = a.sheet_choices()
+            if ids.is_empty() { return }
+            a.row = (a.row + (if down { 1 } else { ids.len() - 1 })) % ids.len()
+            cmds.focus(ids[a.row])
+        }
+        .Ask(then) => { a.leave(then); a.row = 0; if a.asking is .Some(_) { cmds.focus(a.sheet_choices()[0]) } }
         .Go(then) => a.go(then)
         .SaveFirst => if a.asking is .Some(then) { a.asking = .None; a.want = .SaveThen(then) }
-        .Cancel => { a.asking = .None; a.sheet = .None }
+        .Cancel => { a.asking = .None; a.sheet = .None; a.ring = .None; cmds.focus(plane_id()) }
         .Save => a.want = .Save
         .SaveAs => a.want = .SaveAs
         .Dismiss => a.notice = ""
         .Escape => {
             if a.carry is .Some(_) { a.carry = .None; return }
-            if a.asking is .Some(_) || a.sheet != .None { a.asking = .None; a.sheet = .None; return }
+            if a.ring is .Some(_) { a.ring = .None; cmds.focus(plane_id()); return }
+            if a.asking is .Some(_) || a.sheet != .None { a.asking = .None; a.sheet = .None; cmds.focus(plane_id()); return }
             if a.tail != 0 { a.tail = 0; return }
             if a.vm is .Some(_) { a.halt(); return }
             a.sel = .Function
         }
+        .Walk(way) => {
+            a.typing = .None
+            // From several shapes, an arrow leaves from the end it points to.
+            if a.tail != 0 { a.sel = if a.group() is .Some(g) { land(a.program.funcs[a.func].body, Gap { at: if way == .Down { g.0.at + g.1 - 1 } else { g.0.at }, ..g.0 }) } else { a.sel }; a.tail = 0 }
+            a.sel = walk(a.program.funcs[a.func].body, a.sel, way)
+            cmds.focus(plane_id())
+        }
+        .Grow(down) => {
+            a.typing = .None
+            let .Shape(id) = a.sel else { a.sel = walk(a.program.funcs[a.func].body, a.sel, if down { .Down } else { .Up }); return }
+            let .Some(next) = beside(a.program.funcs[a.func].body, if a.tail == 0 { id } else { a.tail }, down) else { return }
+            a.tail = if next == id { 0 } else { next }
+            cmds.focus(plane_id())
+        }
+        .Wipe(ahead) => {
+            // At a +, the first press picks the neighbour so nothing unseen disappears.
+            if a.sel is .Place(g) {
+                if !ahead && g.at == 0 { return }
+                let next = land(a.program.funcs[a.func].body, Gap { at: if ahead { g.at } else { g.at - 1 }, ..g })
+                if next is .Shape(_) { a.sel = next }
+                return
+            }
+            a.erase()
+            cmds.focus(plane_id())
+        }
+        .Enter => {
+            if a.ring is .Some(_) {
+                let k = ring_kinds()[a.spin]
+                update(mut a, .Add(k), mut cmds)
+                return
+            }
+            if a.sel is .Place(g) { a.open_ring(g); return }
+            if a.many() > 1 { return }
+            if a.selected() is .Some(s) { if s.kind == .Break { return } }
+            cmds.focus(field_id())
+        }
+        .Ring(g) => { a.sel = .Place(g); a.tail = 0; a.typing = .None; a.open_ring(g) }
+        .RingHere => {
+            let gap = Gap { at: a.program.funcs[a.func].body.len() }
+            if a.sel is .Place(g) { gap = g }
+            if a.group() is .Some(g) { gap = Gap { at: g.0.at + g.1, ..g.0 } }
+            a.sel = .Place(gap)
+            a.tail = 0
+            a.typing = .None
+            a.open_ring(gap)
+        }
+        .Spin(by) => {
+            let n = ring_kinds().len().to_i64()
+            a.spin = ((a.spin.to_i64() + by + n) % n).to_u64()
+        }
+        .Settle => { a.typing = .None; cmds.focus(plane_id()) }
+        .Clear { slot, field } => { a.typing = .None; a.edit(slot, ""); cmds.focus(field) }
+        .ClearAnswer => { a.answer = ""; a.refused = .None; cmds.focus(answer_id()) }
+        .Turn(next) => {
+            let n = a.program.funcs.len()
+            if n > 1 { update(mut a, .ShowFunc((a.func + (if next { 1 } else { n - 1 })) % n), mut cmds) }
+        }
+        .MenuOn(id) => {
+            a.typing = .None
+            if !a.picked().contains(id) { a.sel = .Shape(id); a.tail = 0 }
+            a.want = .Menu
+        }
+        .Inbox => a.want = .Inbox
+        .Keep => if a.want == .Nothing && a.dirty { a.want = .Draft }
+        .ClipPicture => { a.sheet = .None; a.want = .Clip; a.notice = a.say("نُسخت صورة المخطط.", "Picture copied."); cmds.after(std.time.millis(2500), .Dismiss) }
+        .Print => { a.sheet = .None; a.want = .Print }
+        .CheckNews => {
+            a.ring = .None
+            a.sheet = .About
+            if a.news != .Fetching && a.news != .Ready { a.news = .Checking; a.quiet = false; a.want = .Check }
+        }
+        .Fetch => { a.news = .Fetching; a.want = .Fetch }
+        .Heard(n) => { a.news = if a.quiet && (n == .Offline || n == .Newest) { .Unknown } else { n }; a.quiet = false }
+        .Forget => a.recent.clear()
+        .AutoCheck => a.auto_check = !a.auto_check
+        .Visit(p) => a.want = .Visit(p)
     }
     if a.quitting { cmds.quit() }
+}
+
+/// What a line from the Mac's menus asks for.
+pub fn App.command(a: App, name: str) -> Option<Msg> {
+    if name.starts_with("recent:") { return .Some(.Ask(.Recent(std.num.parse_u64(name[7..name.len()]) catch { _ => return .None }))) }
+    if name.starts_with("panel:") { return .Some(.Show(match name { "panel:0" => .Console, "panel:1" => .Values, "panel:2" => .Trace, _ => .Source })) }
+    .Some(match name {
+        "about" => .Open(.About), "updates" => .CheckNews, "keys" => .Open(.Keys), "examples" => .Open(.Examples), "exercises" => .Open(.Exercises), "export" => .Open(.Export)
+        "new" => .Ask(.New), "open" => .Ask(.Open), "save" => .Save, "saveas" => .SaveAs, "print" => .Print, "forget" => .Forget
+        "add" => .RingHere, "edit" => .Enter, "duplicate" => .Duplicate, "delete" => .Delete, "up" => .Move(false), "down" => .Move(true)
+        "cut" => .CutShapes, "copy" => .CopyShapes, "paste" => .Paste, "function" => .AddFunc, "previous" => .Turn(false), "next" => .Turn(true)
+        "run" => if a.playing { .Pause } else { .Run }, "step" => .Step, "back" => .Back, "stop" => .Stop
+        "larger" => .Zoom(0.1), "smaller" => .Zoom(-0.1), "actual" => .Zoom(0.0), "dark" => .Dark, "language" => .Speech
+        "home" => .Visit(.Home), "issues" => .Visit(.Issues)
+        _ => return .None
+    })
+}
+
+/// Remembers a file as the latest one used.
+pub fn App.recall(mut a: App, path: str) {
+    let list: Vec<str> = [path.clone()]
+    for p in a.recent { if p != path && list.len() < 8 { list.push(p.clone()) } }
+    a.recent = list
+}
+
+priv fn App.open_ring(mut a: App, g: Gap) {
+    a.ring = .Some(g)
+    a.ring_at = .None
+    a.spin = 0
 }
 
 /// A run started from the code or trace stays there; anywhere else its output matters most.
@@ -660,7 +843,9 @@ priv fn App.travel(mut a: App, back: bool) {
     if back { a.future.push(now) } else { a.past.push(now) }
     a.halt()
     a.typing = .None
+    a.ring = .None
     a.dirty = true
+    a.edits += 1
     if a.func >= a.program.funcs.len() { a.func = 0 }
     a.tail = 0
     if a.sel is .Shape(_) && a.selected() is .None { a.sel = .Function }

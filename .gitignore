@@ -7,6 +7,6 @@
 *.o
 *.obj
 /app/masar
-dist/
+build.noindex/
 samples/flowgorithm.org/
 .DS_Store

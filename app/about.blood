@@ -1,0 +1,43 @@
+/// What this copy is, and whether there's a newer one.
+namespace masar
+
+/// Must match `package.blood` and `mac/Info.plist`; the build checks it.
+pub const VERSION: str = "0.4.0"
+
+/// Pages the app can open in the browser. The numbers are shared with `mac/bridge.m`.
+@derive(Copy, Eq, Show)
+pub enum Page { Home, Issues, Releases, Flowgorithm, Blood, Maker }
+
+pub fn Page.code(p: Page) -> i32 { match p { .Home => 0, .Issues => 1, .Releases => 2, .Flowgorithm => 3, .Blood => 4, .Maker => 5 } }
+
+@derive(Copy, Eq, Show)
+pub enum News { Unknown, Checking, Newest, Found, Fetching, Ready, Offline, Refused, Fixed }
+
+priv fn numbers(v: str) -> Option<Vec<u64>> {
+    let plain = if v.starts_with("v") { v[1..v.len()].clone() } else { v.clone() }
+    let out: Vec<u64> = []
+    for part in plain.split(".") { out.push(std.num.parse_u64(part) catch { _ => return .None }) }
+    if out.len() == 3 { .Some(out) } else { .None }
+}
+
+/// Whether release `a` came after `b`. Anything unreadable is never newer.
+pub fn newer(a: str, b: str) -> bool {
+    let .Some(x) = numbers(a) else { return false }
+    let .Some(y) = numbers(b) else { return false }
+    for i in 0..3 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+pub fn App.news_text(a: App) -> str {
+    match a.news {
+        .Unknown => ""
+        .Checking => a.say("نبحث عن إصدار أحدث…", "Checking for updates…")
+        .Newest => a.say("عندك أحدث إصدار.", "Masar is up to date.")
+        .Found => a.say("الإصدار ${iso(a.latest)} متوفر.", "Version ${a.latest} is available.")
+        .Fetching => a.say("ننزّل الإصدار ${iso(a.latest)} ونفحصه…", "Downloading and checking version ${a.latest}…")
+        .Ready => a.say("الإصدار ${iso(a.latest)} جاهز. أعد تشغيل مسار لتثبيته.", "Version ${a.latest} is ready. Relaunch Masar to install it.")
+        .Offline => a.say("تعذر الاتصال. تأكد من الإنترنت وحاول مرة ثانية.", "Couldn’t connect. Check your internet connection and try again.")
+        .Refused => a.say("لم ينجح فحص الملف المنزّل، فلم يتغير شيء. نزّله من صفحة الإصدارات.", "The download didn’t pass its checks, so nothing was changed. Get it from the releases page.")
+        .Fixed => a.say("لا يمكن تحديث مسار من مكانه الحالي. انقله إلى مجلد التطبيقات ثم حاول.", "Masar can’t update itself here. Move it to the Applications folder, then try again.")
+    }
+}

@@ -1,11 +1,18 @@
 /// Draws a chart as SVG, for saving it as a picture or a page.
 namespace masar
 
-/// The Mac half: files opened from Finder, and turning SVG into PNG or PDF.
+/// The Mac half: menus, files opened from Finder, updates, and turning SVG into PNG or PDF.
 pub extern service Bridge {
     fn inbox() -> i32 = "masar_inbox"
     fn take(mut out: [u8]) -> i32 = "masar_take"
-    fn draw(svg: [u8], path: [u8], pdf: i32) -> i32 = "masar_draw"
+    fn draw(svg: [u8], path: [u8], kind: i32) -> i32 = "masar_draw"
+    fn bundle(mut out: [u8]) -> i32 = "masar_bundle"
+    fn menus(arabic: i32, recent: [u8]) = "masar_menus"
+    fn popup(arabic: i32, one: i32, can_paste: i32) = "masar_popup"
+    fn visit(page: i32) = "masar_visit"
+    fn check() = "masar_check"
+    fn fetch(version: [u8]) = "masar_fetch"
+    fn swap(file: [u8]) -> i32 = "masar_swap"
 }
 
 /// Colours are kept in linear light; files want sRGB.

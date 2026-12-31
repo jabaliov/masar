@@ -1,0 +1,56 @@
+/// Moving around the chart with the keyboard. Directions are the ones on screen: the "Yes" branch
+/// and loop bodies are to the right, the "No" branch to the left.
+namespace masar
+
+@derive(Copy, Eq, Show)
+pub enum Way { Up, Down, Left, Right }
+
+priv fn shape_at(body: Vec<Stmt>, g: Gap) -> Option<Stmt> {
+    let one = slice_at(body, g, 1)
+    if one.is_empty() { .None } else { .Some(one[0].clone()) }
+}
+
+/// The shape at `g`, or the empty place itself.
+priv fn land(body: Vec<Stmt>, g: Gap) -> Sel { if shape_at(body, g) is .Some(s) { .Shape(s.id) } else { .Place(g) } }
+
+/// Where an arrow key leads from `sel`.
+pub fn walk(body: Vec<Stmt>, sel: Sel, way: Way) -> Sel {
+    let (g, on) = match sel {
+        .Function => return if way == .Up { .Place(Gap { at: body.len() }) } else { land(body, Gap {}) }
+        .Shape(id) => {
+            let .Some(g) = gap_of(body, id) else { return .Function }
+            (g, true)
+        }
+        .Place(g) => (g, false)
+    }
+    match way {
+        .Down => {
+            if on { return land(body, Gap { at: g.at + 1, ..g }) }
+            if shape_at(body, g) is .Some(s) { return .Shape(s.id) }
+            // Past the end of a branch, carry on after the shape that holds it.
+            if gap_of(body, g.owner) is .Some(up) { return land(body, Gap { at: up.at + 1, ..up }) }
+            sel
+        }
+        .Up => {
+            if g.at > 0 { return land(body, Gap { at: g.at - 1, ..g }) }
+            if g.owner != 0 { return .Shape(g.owner) }
+            .Place(Gap {})
+        }
+        .Left | .Right => {
+            if on && find(body, if sel is .Shape(id) { id } else { 0 }) is .Some(s) {
+                if s.kind == .If { return land(body, Gap { owner: s.id, arm: if way == .Right { .Body } else { .Other } }) }
+                if way == .Right && (s.kind == .While || s.kind == .For || s.kind == .Do) { return land(body, Gap { owner: s.id }) }
+            }
+            let back = if g.arm == .Body { way == .Left } else { way == .Right }
+            if g.owner != 0 && back { .Shape(g.owner) } else { sel }
+        }
+    }
+}
+
+/// The neighbour of `id` in its own list, for growing a selection.
+pub fn beside(body: Vec<Stmt>, id: u64, down: bool) -> Option<u64> {
+    let g = gap_of(body, id)?
+    if !down && g.at == 0 { return .None }
+    let s = shape_at(body, Gap { at: if down { g.at + 1 } else { g.at - 1 }, ..g })?
+    .Some(s.id)
+}

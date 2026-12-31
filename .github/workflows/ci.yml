@@ -30,4 +30,4 @@ jobs:
       - run: cd app && blood test
       - run: app/mac/build.sh
       - name: The built app runs a chart
-        run: test "$(echo 5 | dist/Masar.app/Contents/MacOS/Masar --run samples/factorial.fprg | tail -1 | grep -c 120)" = 1
+        run: test "$(echo 5 | build.noindex/Masar.app/Contents/MacOS/Masar --run samples/factorial.fprg | tail -1 | grep -c 120)" = 1

@@ -12,7 +12,7 @@ You need a Mac with Apple silicon, macOS 15 or later, Xcode's command line tools
 cd app
 blood check      # types and rules
 blood test       # all tests
-mac/build.sh     # builds dist/Masar.app
+mac/build.sh     # builds build.noindex/Masar.app
 ```
 
 ## What each file does
@@ -28,7 +28,7 @@ Everything here is in `app/`.
 | `lessons.blood`, `samples.blood` | Exercises and examples |
 | `fprg.blood` | Opening and saving `.fprg` files |
 | `layout.blood`, `picture.blood` | Placing the shapes, and exporting PNG and PDF |
-| `app.blood`, `view.blood`, `look.blood`, `main.blood` | The window |
+| `app.blood`, `view.blood`, `ring.blood`, `sheets.blood`, `walk.blood`, `about.blood`, `look.blood`, `main.blood` | The window |
 | `tool.blood` | The Terminal commands |
 | `mac/` | Icon, app information, build script, and a small bridge to macOS |
 | `*_tests.blood` | Tests |

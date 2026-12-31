@@ -48,19 +48,27 @@ You can [read the script](scripts/install.sh) first. It's short.
 3. macOS says it can't check the app, because it isn't notarized by Apple. Click **Done**.
 4. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**. You only do this once.
 
-**To update**, quit Masar and install again the same way. **To remove it**, drag Masar from Applications to the Trash. Your charts are ordinary files and stay where you saved them.
+**To update**, click **About** in Masar, then **Download Update**. Masar checks the download, and installs it when you relaunch. On 0.3.0, which has no update button, quit Masar and install again the same way. **To remove it**, drag Masar from Applications to the Trash. Your charts are ordinary files and stay where you saved them.
 
 ## Your first chart
 
 1. Open Masar and click the **+** on the arrow between Start and End.
-2. Choose **Output**, then type `"Hello!"` with the quotation marks.
+2. A ring of shapes opens. Choose **Output**, then type `"Hello!"` with the quotation marks.
 3. Click **Run**. Your message appears in the Console.
 4. Click **Code** to see the same program in Python, or any other language in the list.
 
 Next, open **Examples** to see finished charts, or **Exercises** to solve your first problem.
 
+You can do all of it without the mouse:
+
 | To do this | Press |
 |---|---|
+| Move around the chart, in and out of branches | <kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> |
+| Edit the shape, or open the ring at a **+** | <kbd>return</kbd> |
+| Add a shape after this one | <kbd>⌘</kbd> <kbd>return</kbd> |
+| Pick a shape in the ring | <kbd>1</kbd> to <kbd>9</kbd>, or the arrows |
+| Delete | <kbd>delete</kbd> |
+| Select several, move them | <kbd>⇧</kbd> <kbd>↓</kbd> and <kbd>⌥</kbd> <kbd>↓</kbd> |
 | Run or pause | <kbd>⌘</kbd> <kbd>R</kbd> |
 | One step forward, one step back | <kbd>⌘</kbd> <kbd>'</kbd> and <kbd>⌘</kbd> <kbd>;</kbd> |
 | Stop | <kbd>⌘</kbd> <kbd>.</kbd> |
@@ -68,8 +76,15 @@ Next, open **Examples** to see finished charts, or **Exercises** to solve your f
 | Undo, redo | <kbd>⌘</kbd> <kbd>Z</kbd> and <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> |
 | Export a picture or PDF | <kbd>⌘</kbd> <kbd>E</kbd> |
 | Zoom | <kbd>⌘</kbd> <kbd>=</kbd>, <kbd>⌘</kbd> <kbd>-</kbd>, <kbd>⌘</kbd> <kbd>0</kbd> |
+| See every shortcut | <kbd>⌘</kbd> <kbd>/</kbd> |
 
 ## Features
+
+### Every shape, one press away
+
+<img src="docs/images/ring.png" width="860" alt="A ring of eleven shapes open around a plus sign on the chart, with If highlighted and explained in the middle">
+
+Press any **+** and choose from the ring. The middle tells you what each shape is for.
 
 ### Your shapes become code
 
@@ -105,7 +120,9 @@ The whole app, including the exercises and explanations, works in both languages
 
 - Functions with parameters, arrays, conditions, and three kinds of loops
 - Drag shapes to move them, or select several at once
-- Export charts as PNG or PDF for homework and slides
+- Right-click a shape to copy, move or delete it
+- Export charts as PNG or PDF, copy them as a picture, or print them
+- Unsaved work comes back if Masar closes unexpectedly
 - Opens and saves Flowgorithm's `.fprg` files
 
 ## Use it in Terminal
@@ -123,7 +140,7 @@ masar --export samples/sort.fprg sort.pdf
 ## Good to know
 
 - **It's an early version.** If something looks wrong, [tell me](https://github.com/jabaliov/masar/issues).
-- **Privacy:** Masar has no accounts, ads or tracking. It doesn't connect to the internet, and your charts stay on your Mac.
+- **Privacy:** Masar has no accounts, ads or tracking. Your charts stay on your Mac. The only time it connects to the internet is to ask GitHub for the latest version number when it opens, and to download an update when you click for one. You can turn the automatic check off in **About**.
 - **Flowgorithm files:** all ten example charts published on flowgorithm.org open and run in Masar. I haven't yet tested opening Masar's files in Flowgorithm itself, so reports are welcome.
 
 ## Build it yourself
@@ -135,7 +152,7 @@ git clone https://github.com/jabaliov/masar.git
 cd masar/app
 blood test
 mac/build.sh
-open ../dist/Masar.app
+open ../build.noindex/Masar.app
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized. Using an AI assistant? Point it at [AGENTS.md](AGENTS.md).

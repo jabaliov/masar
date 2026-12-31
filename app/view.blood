@@ -1,8 +1,8 @@
 /// The window: toolbar, inspector, chart and results.
 namespace masar
 
-pub fn field_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("side").child("in").child("fa").child("f") }
-pub fn answer_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("out").child("ask").child("row").child("answer") }
+pub fn field_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("side").child("in").child("fa").child("row").child("f") }
+pub fn answer_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("out").child("ask").child("box").child("a").child("row").child("answer") }
 
 pub fn source_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("out").child("src") }
 
@@ -27,7 +27,10 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             .Examples => example_list(a, l, mut v)
             .Exercises => exercise_list(a, l, mut v)
             .Export => export_sheet(a, l, mut v)
+            .About => about_sheet(a, l, mut v)
+            .Keys => keys_sheet(a, l, mut v)
         }
+        ring(a, l, mut v)
         if a.asking is .Some(then) { unsaved(a, l, then, mut v) }
         if !a.notice.is_empty() { toast(a, l, mut v) }
     }
@@ -50,6 +53,26 @@ priv fn keys(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: '\'' }, cmd, .Step)
     v.key(.Char { ch: ';' }, cmd, .Back)
     v.key(.Backspace, cmd, .Delete)
+    let none = ui.Mods {}
+    v.key(.Up, none, .Walk(.Up))
+    v.key(.Down, none, .Walk(.Down))
+    v.key(.Left, none, .Walk(.Left))
+    v.key(.Right, none, .Walk(.Right))
+    v.key(.Up, ui.Mods { shift: true }, .Grow(false))
+    v.key(.Down, ui.Mods { shift: true }, .Grow(true))
+    v.key(.Up, ui.Mods { opt: true }, .Move(false))
+    v.key(.Down, ui.Mods { opt: true }, .Move(true))
+    v.key(.Backspace, none, .Wipe(false))
+    v.key(.Delete, none, .Wipe(true))
+    v.key(.Enter, cmd, .RingHere)
+    v.key(.Char { ch: ']' }, cmd, .Turn(true))
+    v.key(.Char { ch: '[' }, cmd, .Turn(false))
+    v.key(.Char { ch: '1' }, cmd, .Show(.Console))
+    v.key(.Char { ch: '2' }, cmd, .Show(.Values))
+    v.key(.Char { ch: '3' }, cmd, .Show(.Trace))
+    v.key(.Char { ch: '4' }, cmd, .Show(.Source))
+    v.key(.Char { ch: '/' }, cmd, .Open(.Keys))
+    v.key(.Char { ch: 'p' }, cmd, .Print)
     v.key(.Char { ch: 'c' }, cmd, .CopyShapes)
     v.key(.Char { ch: 'x' }, cmd, .CutShapes)
     v.key(.Char { ch: 'v' }, cmd, .Paste)
@@ -85,13 +108,15 @@ priv fn toolbar(a: App, l: Look, mut v: ui.View<Msg>) {
         tool(mut v, l, "stop", "stop.fill", a.say("إنهاء", "Stop"), a.vm is .Some(_), .Stop, .Some(l.danger))
         v.space()
         tool(mut v, l, "dark", if a.dark { "sun.max" } else { "moon" }, if a.dark { a.say("فاتح", "Light") } else { a.say("داكن", "Dark") }, true, .Dark)
+        if a.news == .Found || a.news == .Fetching || a.news == .Ready { tool(mut v, l, "news", "arrow.down.circle.fill", a.say("تحديث", "Update"), true, .Open(.About), .Some(l.accent)) }
+        else { tool(mut v, l, "about", "info.circle", a.say("حول", "About"), true, .Open(.About)) }
         tool(mut v, l, "lang", "globe", if ar { "English" } else { "العربية" }, true, .Speech)
     }
 }
 
-priv fn heading(mut v: ui.View<Msg>, l: Look, key: str, text: str) { words(mut v, key, text, 15.0, ui.FACE_SEMIBOLD, l.text) }
+pub fn heading(mut v: ui.View<Msg>, l: Look, key: str, text: str) { words(mut v, key, text, 15.0, ui.FACE_SEMIBOLD, l.text) }
 
-priv fn note(mut v: ui.View<Msg>, l: Look, key: str, text: str) {
+pub fn note(mut v: ui.View<Msg>, l: Look, key: str, text: str) {
     v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.soft) }))
 }
 
@@ -115,7 +140,7 @@ pub fn Kind.help(k: Kind, lang: Speech) -> str {
             .Call => "يشغّل دالة أخرى", .Comment => "ملاحظة لا تؤثر في التنفيذ", .Break => "يوقف التشغيل هنا مؤقتاً"
         }
         .English => match k {
-            .Declare => "Makes a variable with a name and type", .Assign => "Puts a value in a variable", .Input => "Asks for a value", .Output => "Shows text or a value"
+            .Declare => "Makes a named variable", .Assign => "Puts a value in a variable", .Input => "Asks for a value", .Output => "Shows text or a value"
             .If => "Chooses between two paths", .While => "Repeats while a condition is true", .For => "Counts from one number to another", .Do => "Runs, then asks whether to repeat"
             .Call => "Runs another function", .Comment => "A note that changes nothing", .Break => "Pauses the run here"
         }
@@ -248,13 +273,16 @@ priv fn about_function(a: App, l: Look, mut v: ui.View<Msg>) {
     if f == 0 {
         heading(mut v, l, "h", a.say("المخطط", "Flowchart"))
         entry(mut v, l, "fa", a.say("العنوان", "Title"), a.say("بدون عنوان", "Untitled"), a.program.title, false, false, .Title)
+        entry(mut v, l, "by", a.say("إعداد", "Author"), a.say("اسمك", "Your name"), a.program.author, false, false, .Author)
         v.col("tips", ui.Box { gap: 8.0, h: .Hug }) { mut v =>
             words(mut v, "t", a.say("طريقة العمل", "How it works"), 13.0, ui.FACE_SEMIBOLD, l.text)
-            note(mut v, l, "1", a.say("اضغط + على السهم لإضافة شكل.", "Click + on an arrow to add a shape."))
+            note(mut v, l, "1", a.say("اضغط + على السهم لتفتح دائرة الأشكال.", "Click + on an arrow to open the ring of shapes."))
             note(mut v, l, "2", a.say("اضغط أي شكل لتعديله.", "Click a shape to edit it."))
             note(mut v, l, "4", a.say("اسحب الشكل لتنقله، واضغط مع Shift لتحدد عدة أشكال.", "Drag a shape to move it. Shift-click to select several."))
             note(mut v, l, "3", a.say("«خطوة» تنفذ شكلاً واحداً، و«خطوة للخلف» ترجع بالتنفيذ.", "Step runs one shape. Step Back returns to the one before."))
+            note(mut v, l, "5", a.say("بالكيبورد: الأسهم للتنقل، و↩ للتعديل أو الإضافة، و⌫ للحذف.", "On the keyboard: arrows move, ↩ edits or adds, ⌫ deletes."))
         }
+        push(mut v, l, "keys", a.say("كل الاختصارات", "All Shortcuts"), .Plain, .Open(.Keys), true)
         return
     }
     heading(mut v, l, "h", a.say("الدالة", "Function"))
@@ -372,7 +400,7 @@ priv fn result(a: App, l: Look, mut v: ui.View<Msg>) {
 }
 
 /// Puts `body` in a box at a physical position on the chart.
-priv fn at(mut v: ui.View<Msg>, name: str, ix: u64, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+pub fn at(mut v: ui.View<Msg>, name: str, ix: u64, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
     if x + w <= 0.0 { return }
     // A hair-thin wrapper: one spanning the chart would cover the other shapes for VoiceOver.
     // Padding can't be negative, so a shape cut by the left edge hangs from its right side instead.
@@ -393,17 +421,38 @@ pub fn App.scale(a: App, c: Chart, window: f32) -> f32 {
 
 pub fn chart_id() -> ui.Id { ui.Id.root().child("root").child("page").child("main").child("mid").child("chart") }
 
-/// How far to scroll so shape `id` is comfortably in view; 0 when it already is.
-pub fn App.nudge(a: App, id: u64, window: f32, tall: f32, scrolled: f32) -> f32 {
+/// Where a selection is on the chart: x, y, width and height.
+priv fn box_of(c: Chart, sel: Sel) -> Option<(f32, f32, f32, f32)> {
+    match sel {
+        .Function => {}
+        .Shape(id) => for s in c.spots { if s.id == id && !s.cap { return .Some((s.x, s.y, s.w, s.h)) } }
+        .Place(g) => for p in c.plus { if p.gap == g { return .Some((p.x - 10.0, p.y - 10.0, 20.0, 20.0)) } }
+    }
+    .None
+}
+
+/// How far to scroll so `sel` is comfortably in view; 0 when it already is.
+pub fn App.nudge(a: App, sel: Sel, window: f32, tall: f32, scrolled: f32) -> f32 {
     let c = chart_of(a.program.funcs[a.func], a.lang)
     let z = a.scale(c, window)
-    for s in c.spots {
-        if s.id != id || s.cap { continue }
-        let top = s.y * z - scrolled
-        if top >= 24.0 && top + s.h * z <= tall - 24.0 { return 0.0 }
-        return top - (tall - s.h * z) / 3.0
-    }
-    0.0
+    let .Some((_, y, _, h)) = box_of(c, sel) else { return 0.0 }
+    let top = y * z - scrolled
+    if top >= 24.0 && top + h * z <= tall - 24.0 { return 0.0 }
+    top - (tall - h * z) / 3.0
+}
+
+/// Slides a chart wider than its area sideways until `sel` shows.
+pub fn App.pan_to(mut a: App, sel: Sel, window: f32) {
+    let c = chart_of(a.program.funcs[a.func], a.lang)
+    let z = a.scale(c, window)
+    let room = chart_room(window)
+    let slack = room - c.w * z
+    let .Some((x, _, w, _)) = box_of(c, sel) else { return }
+    if slack >= 0.0 { return }
+    let ox = std.num.clamp(slack / 2.0 + a.pan, slack, 0.0)
+    let left = ox + x * z
+    if left >= 12.0 && left + w * z <= room - 12.0 { return }
+    a.pan = std.num.clamp(if left < 12.0 { 24.0 - x * z } else { room - 24.0 - (x + w) * z }, slack, 0.0) - slack / 2.0
 }
 
 /// Which functions share each line of tabs, so that every name shows whole.
@@ -433,6 +482,8 @@ priv fn plane(a: App, l: Look, mut v: ui.View<Msg>) {
     v.stack("plane", ui.Box { w: .Fill, h: .Fixed(plane_h), style: v.style(ui.Style { direction: .LeftToRight, clip_children: true }) }) { mut v =>
         v.on_click(.Pick(.Function))
         v.describe_label(a.say("المخطط", "Flowchart"))
+        for k in [ui.KeyIn.Enter, ui.KeyIn.Space, ui.KeyIn.Char { ch: '+' }, ui.KeyIn.Char { ch: '=' }] { v.on_key(k, ui.Mods {}, if k is .Char { .. } { .RingHere } else { .Enter }) }
+        v.on_key(.Char { ch: '+' }, ui.Mods { shift: true }, .RingHere)
         if slack < 0.0 {
             v.on_drag { e => if e.dx != 0.0 { .Some(Msg.Pan(e.dx)) } else { .None } }
         }
@@ -474,10 +525,10 @@ priv fn plane(a: App, l: Look, mut v: ui.View<Msg>) {
             let d = std.num.max(20.0 * z, 16.0) + if on && a.carry is .Some(_) { 8.0 } else { 0.0 }
             at(mut v, "p", i, ox + p.x * z - d / 2.0, p.y * z - d / 2.0, d, d) { mut v =>
                 let st = v.style(ui.Style {
-                    radius: d / 2.0, bg: .Some(if on { l.accent } else { l.back }), hover_bg: .Some(l.accent), border_w: 1.2, border: .Some(if on { l.accent } else { l.wire })
+                    radius: d / 2.0, bg: .Some(if on { l.accent } else { l.back }), hover_bg: .Some(l.accent), border_w: 1.2, border: .Some(if on { l.accent } else { l.wire }), focus_for: if on { plane_id() } else { ui.NO_KEY }
                 })
                 v.stack("b", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
-                    v.on_click(.Pick(.Place(p.gap)))
+                    v.on_click(.Ring(p.gap))
                     v.describe_label(a.say("إضافة شكل هنا", "Add a shape here"))
                     v.canvas_static("x", ui.Size { w: d, h: d }) { mut g =>
                         let ink = ui.canvas.StrokeStyle { width: 1.6, ink: if on { rgb(0xffffff) } else { l.soft } }
@@ -502,6 +553,21 @@ priv fn plane(a: App, l: Look, mut v: ui.View<Msg>) {
     }
 }
 
+/// The choices in the sheet on screen, for moving between them with the arrow keys.
+pub fn App.sheet_choices(a: App) -> Vec<ui.Id> {
+    let root = ui.Id.root().child("root")
+    if a.asking is .Some(_) { return [root.child("un").child("card").child(k) for k in ["s", "g", "c"]] }
+    let x = root.child("ex").child("card").child("x")
+    match a.sheet {
+        .Examples => { let out = [root.child("ex").child("card").child("e$i") for i in 0..examples().len()]; out.push(x); out }
+        .Exercises => { let out = [root.child("xs").child("card").child("x$i") for i in 0..lessons().len()]; out.push(root.child("xs").child("card").child("x")); out }
+        .Export => [root.child("xp").child("card").child(k) for k in ["clip", "png", "pdf", "print", "x"]]
+        .About => [root.child("ab").child("card").child(k) for k in ["up", "auto", "x"]]
+        .Keys => [root.child("kb").child("card").child("x")]
+        .None => []
+    }
+}
+
 /// Corners of the shapes that aren't rectangles, clockwise.
 priv fn corners(k: Kind, w: f32, h: f32) -> Vec<ui.canvas.Pt> {
     let e: f32 = 1.5
@@ -520,7 +586,7 @@ priv fn shape(a: App, l: Look, s: Spot, z: f32, now: u64, all: Vec<u64>, mut v: 
     let w = s.w * z
     let h = s.h * z
     if s.cap {
-        let st = v.style(ui.Style { radius: h / 2.0, bg: .Some(l.raised), border_w: 1.5, border: .Some(l.wire), hover_bg: .Some(l.line) })
+        let st = v.style(ui.Style { radius: h / 2.0, bg: .Some(l.raised), border_w: 1.5, border: .Some(l.wire), hover_bg: .Some(l.line), focus_for: if a.sel == .Function && s.y < 40.0 { plane_id() } else { ui.NO_KEY } })
         v.col("cap", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.on_click(.Pick(.Function))
             v.describe_label(s.text)
@@ -536,12 +602,16 @@ priv fn shape(a: App, l: Look, s: Spot, z: f32, now: u64, all: Vec<u64>, mut v: 
     let fill = if bad { ui.Color.over_srgb(l.panel, l.danger, 0.12) } else if running { rgb(if l.dark { 0x574a00 } else { 0xfff2b8 }) } else { l.fill(s.kind) }
     let thick: f32 = if running || picked { 2.8 } else { 1.5 }
     let boxy = s.kind == .Declare || s.kind == .Assign || s.kind == .Call || s.kind == .Comment || s.kind == .Break
-    let st = v.style(ui.Style { radius: 7.0 * z, bg: if boxy { .Some(fill) } else { .None }, border_w: if boxy { thick } else { 0.0 }, border: .Some(ink), opacity: if lifted { 0.4 } else { 1.0 } })
+    let st = v.style(ui.Style { radius: 7.0 * z, bg: if boxy { .Some(fill) } else { .None }, border_w: if boxy { thick } else { 0.0 }, border: .Some(ink), opacity: if lifted { 0.4 } else { 1.0 }, focus_for: if picked { plane_id() } else { ui.NO_KEY } })
     v.stack("hit", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
         v.on_click(.Pick(.Shape(s.id)))
         v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
-            if e.kind is .Down { button: .Left, .. } && e.mods.shift { .Send(Msg.Extend(s.id)) } else { .Pass }
+            match e.kind {
+                .Down { button, clicks } => if button != .Left { .Pass } else if e.mods.shift { .Send(Msg.Extend(s.id)) } else if clicks == 2 { .Send(Msg.Enter) } else { .Pass }
+                _ => .Pass
+            }
         }
+        v.on_right_click(.MenuOn(s.id))
         v.on_drag { e =>
             match e.kind {
                 .Start => .None
@@ -651,10 +721,14 @@ priv fn console(a: App, l: Look, mut v: ui.View<Msg>) {
         divider(mut v, l, "d")
         v.col("ask", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
             if a.refused is .Some(p) { warning(mut v, l, "bad", p.show(a.lang)) }
-            v.row("row", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                let st = v.style(ui.Style { radius: 6.0, bg: .Some(l.back), border_w: 1.0, border: .Some(l.line), color: .Some(if a.answer.is_empty() { l.soft } else { l.text }), caret_ink: .Some(l.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
-                v.field("answer", ty.label(a.lang), a.answer, ui.FieldSpec { h: .Fixed(32.0), style: st }) { move s => Msg.Typed(s) }
-                v.on_key(.Enter, ui.Mods {}, .Answer)
+            v.row("box", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if a.answer.is_empty() { l.soft } else { l.text }), caret_ink: .Some(l.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+                v.col("a", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    clearable(mut v, l, answer_id(), false, false, a.answer.is_empty(), .ClearAnswer) { mut v =>
+                        v.field("answer", ty.label(a.lang), a.answer, ui.FieldSpec { h: .Fixed(30.0), style: st }) { move s => Msg.Typed(s) }
+                        v.on_key(.Enter, ui.Mods {}, .Answer)
+                    }
+                }
                 push(mut v, l, "send", a.say("إرسال", "Send"), .Main, .Answer)
             }
         }
@@ -855,18 +929,23 @@ priv fn export_sheet(a: App, l: Look, mut v: ui.View<Msg>) {
     sheet(a, l, "xp", mut v) { mut v =>
         heading(mut v, l, "h", a.say("تصدير المخطط", "Export Flowchart"))
         note(mut v, l, "n", a.say("الصورة للدالة الظاهرة أمامك، وملف PDF فيه صفحة لكل دالة.", "The image shows the function on screen. The PDF has a page for each function."))
+        push(mut v, l, "clip", a.say("نسخ كصورة", "Copy as Image"), .Plain, .ClipPicture, true)
         push(mut v, l, "png", a.say("صورة PNG", "PNG Image"), .Plain, .Picture, true)
         push(mut v, l, "pdf", a.say("ملف PDF", "PDF Document"), .Plain, .Pages, true)
+        push(mut v, l, "print", a.say("طباعة", "Print"), .Plain, .Print, true)
         push(mut v, l, "x", a.say("إلغاء", "Cancel"), .Quiet, .Cancel, true)
     }
 }
 
-priv fn sheet(a: App, l: Look, key: str, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+pub fn sheet(a: App, l: Look, key: str, mut v: ui.View<Msg>, wide: f32 = 380.0, body: |mut ui.View<Msg>| -> ()) {
     let scrim = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.32)), overlay: true, blocks_input: true })
     v.col(key, ui.Box { style: scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.on_click(.Cancel)
+        v.key(.Escape, ui.Mods {}, .Escape)
+        v.key(.Down, ui.Mods {}, .Choose(true))
+        v.key(.Up, ui.Mods {}, .Choose(false))
         let card = v.style(ui.Style { radius: 12.0, bg: .Some(l.panel), border_w: 1.0, border: .Some(l.line), overlay: true, blocks_input: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.3 })
-        v.col("card", ui.Box { style: card, w: .Fixed(380.0), h: .Hug, gap: 12.0, pad: ui.Insets.all(20.0) }, body)
+        v.col("card", ui.Box { style: card, w: .Fixed(wide), h: .Hug, gap: 12.0, pad: ui.Insets.all(20.0) }, body)
     }
 }
 

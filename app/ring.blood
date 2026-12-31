@@ -1,0 +1,89 @@
+/// The ring of shapes that opens around a +.
+namespace masar
+
+const RING: f32 = 148.0
+const RING_DISC: f32 = 198.0
+
+pub fn ring_kinds() -> Vec<Kind> { [k for k in KINDS] }
+
+pub fn plane_id() -> ui.Id { chart_id().child("plane") }
+pub fn ring_id() -> ui.Id { ui.Id.root().child("root").child("ring") }
+/// The button for item `i` of the ring.
+pub fn ring_item(i: u64) -> ui.Id { ring_id().child("k").index(i).child("b").child("k") }
+
+/// The + a gap is drawn as, for finding where it is in the window.
+pub fn App.plus_id(a: App, g: Gap) -> Option<ui.Id> {
+    let c = chart_of(a.program.funcs[a.func], a.lang)
+    for i in 0..c.plus.len() { if c.plus[i].gap == g { return .Some(plane_id().child("p").index(i).child("b")) } }
+    .None
+}
+
+/// Puts the ring where its + is now. True when that moved it.
+pub fn App.place_ring(mut a: App, at: Option<ui.Rect>) -> bool {
+    let .Some(r) = at else { return false }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    if a.ring_at is .Some(p) { if (p.0 - x).abs() < 0.5 && (p.1 - y).abs() < 0.5 { return false } }
+    a.ring_at = .Some((x, y))
+    true
+}
+
+pub fn ring(a: App, l: Look, mut v: ui.View<Msg>) {
+    if a.ring is .None { return }
+    let .Some(p) = a.ring_at else { return }
+    let edge = RING_DISC + 8.0
+    let cx = std.num.clamp(p.0, edge, std.num.max(v.vp().w - edge, edge))
+    let cy = std.num.clamp(p.1, edge, std.num.max(v.vp().h - edge, edge))
+    let kinds = ring_kinds()
+    let lit = a.spin
+    for i in 0..kinds.len() { if v.is_hovered(ring_item(i)) { lit = i } }
+    let scrim = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, if l.dark { 0.35 } else { 0.14 })), overlay: true, blocks_input: true, direction: .LeftToRight })
+    v.stack("ring", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        v.on_click(.Cancel)
+        v.describe_label(a.say("إغلاق", "Close"))
+        let none = ui.Mods {}
+        v.key(.Escape, none, .Escape)
+        v.key(.Enter, none, .Enter)
+        v.key(.Space, none, .Enter)
+        for k in [ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.Tab] { v.key(k, none, .Spin(1)) }
+        for k in [ui.KeyIn.Left, ui.KeyIn.Up] { v.key(k, none, .Spin(-1)) }
+        v.key(.Tab, ui.Mods { shift: true }, .Spin(-1))
+        v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .Paste)
+        for i in 0..9 { v.key(.Char { ch: 0x31 + i.to_u32() }, none, .Add(kinds[i])) }
+        at(mut v, "disc", 0, cx - RING_DISC, cy - RING_DISC, RING_DISC * 2.0, RING_DISC * 2.0) { mut v =>
+            v.col("d", ui.Box { style: v.style(ui.Style { radius: RING_DISC, bg: .Some(l.panel), border_w: 1.0, border: .Some(l.line), overlay: true, blocks_input: true, shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 }), w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => centre(a, l, kinds[lit], lit, mut v) }
+        }
+        for i in 0..kinds.len() {
+            let turn = std.f32.PI * 2.0 * i.to_f32() / kinds.len().to_f32()
+            let x = cx + RING * std.f32.sin(turn)
+            let y = cy - RING * std.f32.cos(turn)
+            at(mut v, "k", i, x - 35.0, y - 29.5, 70.0, 59.0) { mut v => petal(a, l, kinds[i], i == lit, mut v) }
+        }
+    }
+}
+
+priv fn petal(a: App, l: Look, k: Kind, on: bool, mut v: ui.View<Msg>) {
+    let ink = l.ink(k)
+    v.col("k", ui.Box { style: v.style(ui.Style { radius: 12.0, overlay: true }), w: .Fill, h: .Fill, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Add(k))
+        v.describe_label("${k.label(a.lang)}، ${k.help(a.lang)}")
+        let st = v.style(ui.Style { radius: 21.0, bg: .Some(if on { ink } else { l.fill(k) }), border_w: 1.5, border: .Some(ink) })
+        v.col("o", ui.Box { style: st, w: .Fixed(42.0), h: .Fixed(42.0), align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "i", k.symbol(), 17.0, if on { l.panel } else { ink })
+        }
+        v.decorative()
+        caption(mut v, "t", k.label(a.lang), 11.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, l.text)
+        v.decorative()
+    }
+}
+
+/// What the highlighted shape is for, in the middle of the ring.
+priv fn centre(a: App, l: Look, k: Kind, i: u64, mut v: ui.View<Msg>) {
+    let dir: ui.Direction = if a.lang == .Arabic { .RightToLeft } else { .LeftToRight }
+    v.col("c", ui.Box { style: v.style(ui.Style { direction: dir }), w: .Fixed(148.0), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        words(mut v, "t", k.label(a.lang), 15.0, ui.FACE_SEMIBOLD, l.text)
+        v.text_box("h", k.help(a.lang), .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(l.soft) }))
+        if i < 9 { words(mut v, "n", a.say("أو اضغط ${i + 1}", "Or press ${i + 1}"), 11.0, ui.FACE_REGULAR, l.soft) }
+        if !a.clip.is_empty() { push(mut v, l, "paste", a.say("لصق المنسوخ", "Paste"), .Plain, .Paste) }
+    }
+}
