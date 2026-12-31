@@ -54,7 +54,9 @@ jobs:
       - name: The page's messages work
         run: ls -l web/masar.wasm && node scripts/web-check.mjs
       - run: cp docs/images/social.png web/card.png
+        if: always()
       - uses: actions/upload-pages-artifact@v5
+        if: always()
         with: { path: web }
   publish:
     name: Publish the browser version

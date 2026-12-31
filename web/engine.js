@@ -13,7 +13,7 @@ export function local(instance) {
   const w = instance.exports;
   if (w.__wasm_call_ctors) w.__wasm_call_ctors();
   const desk = w.masar_open();
-  const lend = (bytes) => { const at = Number(w.blood_alloc(bytes.length || 1)) >>> 0; new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes); return at; };
+  const lend = (bytes) => { const at = Number(w.blood_alloc(bytes.length || 1, 16)) >>> 0; if (!at) throw new Error("out of memory"); new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes); return at; };
   return (message) => {
     const bytes = enc.encode(JSON.stringify(message)), at = lend(bytes);
     const n = Number(w.masar_send(desk, at, bytes.length));
