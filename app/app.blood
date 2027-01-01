@@ -609,6 +609,11 @@ priv fn App.where_am_i(a: App) -> str {
 }
 
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    carry_out(mut a, move msg, mut cmds)
+    a.film()
+}
+
+priv fn carry_out(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     a.watch(msg)
     match move msg {
         .Pick(sel) => { a.sel = sel; a.tail = 0; a.typing = .None; a.sheet = .None; a.ring = .None; cmds.focus(plane_id()) }

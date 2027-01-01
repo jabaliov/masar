@@ -29,6 +29,7 @@ pub struct Work {
     idle: u64 = 0
     first: u64 = 0
     beats: Vec<Beat> = []
+    film: Film = Film {}
     /// Whether the student could say what their own chart does.
     own: Option<bool> = .None
     /// The last thing that went wrong, for making the next level.
@@ -142,7 +143,7 @@ pub fn App.clock(mut a: App, now: u64, mut cmds: ui.Cmds<Msg>) {
         }
         a.sit = .Some(s)
     }
-    if whole { a.finish(mut cmds) } else if up { a.hand(true, mut cmds) }
+    if whole { a.finish(mut cmds) } else if up { a.hand(true, mut cmds); a.film() }
 }
 
 /// Opens a set at one question.
@@ -386,6 +387,7 @@ priv fn Work.record(w: Work) -> J {
     ]
     if !w.said.is_empty() { m.push(("said", jt(w.said))) }
     if w.own is .Some(b) { m.push(("own", flag(b))) }
+    if w.film.frames.len() > 1 { m.push(("film", w.film.pack())) }
     if w.chart is .Some(p) { m.push(("chart", chart_to(Program { about: "", ..p.clone() }))) }
     .Map(m)
 }

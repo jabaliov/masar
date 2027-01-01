@@ -98,6 +98,11 @@ priv fn log_rows(beats: Vec<Beat>, lang: Speech) -> J {
     .List(out)
 }
 
+/// Every step on its own, for playing back.
+pub fn each_beat(beats: Vec<Beat>, lang: Speech) -> J {
+    .List([J.Map([("at", jn(b.at)), ("clock", jt(clock_text(b.at / 1000 * 1000))), ("tone", jt(b.what.tone())), ("text", jt(b.what.line(b.n, 1, lang)))]) for b in beats])
+}
+
 priv fn made_text(j: J, lang: Speech) -> str {
     let o = j.get("source") ?? .Null
     let edits = o.count("edits")
@@ -131,7 +136,7 @@ priv fn answer_row(x: J, lang: Speech) -> J {
     .Map([
         ("title", jt(pick(both_from(x, "title"), lang))), ("task", jt(pick(both_from(x, "task"), lang))), ("type", jt(label)), ("ok", .Bool(x.yes("ok"))), ("done", .Bool(x.yes("done")))
         ("said", jt(x.text("said"))), ("long", jn(long)), ("facts", .List(facts)), ("asks", .List([jt(s) for s in worth_asking(x, lang)])), ("made", jt(made_text(x, lang)))
-        ("log", log_rows(beats, lang)), ("charts", .List(charts))
+        ("log", log_rows(beats, lang)), ("charts", .List(charts)), ("film", jn(x.list("film").len()))
     ])
 }
 
@@ -145,7 +150,9 @@ pub fn teacher_page(j: J) -> str {
     let refused: Vec<J> = []
     let shut: u64 = 0
     let seen: Vec<str> = []
+    let nth: u64 = 0
     for f in j.list("files") {
+        nth += 1
         let text = f.text("text")
         let outer = read_json(text) catch { _ => J.Null }
         let lock = outer.text("lock")
@@ -160,7 +167,7 @@ pub fn teacher_page(j: J) -> str {
         seen.push(mark)
         let m: Vec<(str, J)> = [
             ("student", jt(if r.student.trim().is_empty() { tell(lang, "بلا اسم", "No name") } else { r.student.trim() })), ("set", jt(pick(r.title, lang)))
-            ("good", jn(r.good)), ("all", jn(r.all)), ("ended", jn(r.ended)), ("intact", .Bool(r.intact))
+            ("good", jn(r.good)), ("all", jn(r.all)), ("ended", jn(r.ended)), ("intact", .Bool(r.intact)), ("file", jn(nth - 1))
         ]
         let asks: Vec<str> = []
         if !r.intact { asks.push(tell(lang, "تغيّر هذا الملف بعد أن حفظه مسار.", "This file was changed after Masar saved it.")) }

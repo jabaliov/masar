@@ -1,0 +1,160 @@
+/// How a chart was built, change by change, for the teacher to play back.
+/// Each frame keeps only what differs from the one before it, so a whole exam stays small.
+namespace masar
+
+pub struct Shot {
+    /// Milliseconds since the question was opened.
+    at: u64
+    /// Bytes kept from the start and the end of the text before.
+    head: u64
+    tail: u64
+    mid: str
+    typed: bool = false
+}
+
+pub struct Film {
+    frames: Vec<Shot> = []
+    /// The chart now, and as it was before the last frame.
+    now: str = ""
+    before: str = ""
+    size: u64 = 0
+}
+
+const MOST_FRAMES: u64 = 800
+const MOST_FILM: u64 = 300000
+const MOST_CHART: u64 = 400000
+/// Typing within this many milliseconds is one frame.
+const ONE_FRAME: u64 = 700
+
+priv fn film_text(p: Program) -> str { chart_to(Program { about: "", ..p.clone() }).show() }
+
+/// What turns `a` into `b`.
+pub fn frame_between(a: str, b: str, at: u64) -> Shot {
+    let most = std.num.min(a.len(), b.len())
+    let head: u64 = 0
+    while head < most && a.byte(head) == b.byte(head) { head += 1 }
+    while head > 0 && !(a.is_char_boundary(head) && b.is_char_boundary(head)) { head -= 1 }
+    let tail: u64 = 0
+    while tail < most - head && a.byte(a.len() - 1 - tail) == b.byte(b.len() - 1 - tail) { tail += 1 }
+    while tail > 0 && !(a.is_char_boundary(a.len() - tail) && b.is_char_boundary(b.len() - tail)) { tail -= 1 }
+    Shot { at, head, tail, mid: b[head..b.len() - tail].clone() }
+}
+
+/// The next chart's text, or nothing when the frame doesn't fit the one before.
+pub fn Shot.after(f: Shot, a: str) -> Option<str> {
+    if f.head > a.len() || f.tail > a.len() - f.head { return .None }
+    if !a.is_char_boundary(f.head) || !a.is_char_boundary(a.len() - f.tail) { return .None }
+    .Some("${a[0..f.head]}${f.mid}${a[a.len() - f.tail..]}")
+}
+
+pub fn Film.shoot(mut m: Film, text: str, at: u64, typed: bool) {
+    if text == m.now { return }
+    let n = m.frames.len()
+    if n > 1 && typed && m.frames[n - 1].typed && at < m.frames[n - 1].at + ONE_FRAME {
+        let f = frame_between(m.before, text, m.frames[n - 1].at)
+        f.typed = true
+        m.size = m.size - m.frames[n - 1].mid.len() + f.mid.len()
+        m.frames[n - 1] = f
+        m.now = text.clone()
+        return
+    }
+    // A full film stops; the finished chart is kept apart from it.
+    if n >= MOST_FRAMES || m.size > MOST_FILM { return }
+    let f = frame_between(m.now, text, at)
+    f.typed = typed
+    m.size += f.mid.len()
+    m.frames.push(f)
+    m.before = std.mem.replace(mut m.now, text.clone())
+}
+
+/// Keeps the open chart if it changed. Only exams whose record the teacher can open are kept.
+pub fn App.film(mut a: App) {
+    let .Some(s) = std.mem.replace(mut a.sit, .None) else { return }
+    defer a.sit = .Some(s)
+    if !s.pack.exam || s.pack.lock.is_empty() || s.over || s.at >= s.works.len() { return }
+    let i = s.at
+    if s.works[i].done || s.works[i].quest.ask == .Predict { return }
+    s.works[i].film.shoot(film_text(a.program), s.works[i].active + s.works[i].idle, a.typing is .Some(_))
+}
+
+pub fn Film.pack(m: Film) -> J { .List([J.List([jn(f.at), jn(f.head), jn(f.tail), jt(f.mid)]) for f in m.frames]) }
+
+priv fn number(j: J) -> u64 { if j is .Num(s) { std.num.parse_u64(s) catch { _ => 0 } } else { 0 } }
+
+/// Every chart of a packed film in order, ending with the one handed in.
+pub fn charts_of(x: J) -> Vec<(u64, Program)> {
+    let out: Vec<(u64, Program)> = []
+    let text = ""
+    for one in x.list("film") {
+        if out.len() >= MOST_FRAMES { break }
+        let .List(p) = one else { break }
+        if p.len() != 4 { break }
+        let .Text(mid) = p[3] else { break }
+        let f = Shot { at: number(p[0]), head: number(p[1]), tail: number(p[2]), mid: mid.clone() }
+        let .Some(next) = f.after(text) else { break }
+        if next.len() > MOST_CHART { break }
+        text = next
+        let j = read_json(text) catch { _ => break }
+        let c = chart_from(j, "chart") catch { _ => break }
+        out.push((f.at, c))
+    }
+    if out.is_empty() { return out }
+    if x.get("chart") is .Some(c) {
+        if c.show() != text { if try { chart_from(c, "chart")? } is .Ok(p) { out.push((std.num.max(x.count("active") + x.count("idle"), out[out.len() - 1].0), p)) } }
+    }
+    out
+}
+
+/// Shapes of `f` that weren't in `old`, by what they say.
+priv fn fresh_in(f: Func, old: Func, lang: Speech) -> Vec<u64> {
+    let had: Vec<str> = ["${s.kind.word()}|${s.caption}|${s.text}" for s in chart_of(old, lang).spots]
+    let out: Vec<u64> = []
+    for s in chart_of(f, lang).spots {
+        if s.cap { continue }
+        let name = "${s.kind.word()}|${s.caption}|${s.text}"
+        let hit = false
+        for i in 0..had.len() { if had[i] == name { had[i] = ""; hit = true; break } }
+        if !hit { out.push(s.id) }
+    }
+    out
+}
+
+/// A piece of a film for the page: frames from `from` on, until the reply is big enough.
+pub fn film_page(j: J) -> str {
+    let lang: Speech = if j.text("lang") == "ar" { .Arabic } else { .English }
+    let none: J = .Map([("all", jn(0)), ("frames", .List([])), ("beats", .List([]))])
+    let text = j.text("text")
+    let outer = read_json(text) catch { _ => return none.show() }
+    let .Some(key) = key_for(j.text("code"), outer.text("lock")) else { return none.show() }
+    let r = read_result(text, [(outer.text("lock"), key)]) catch { _ => return none.show() }
+    let .Some(d) = r.detail else { return none.show() }
+    let answers = d.list("answers")
+    let i = j.count("answer")
+    if i >= answers.len() { return none.show() }
+    let charts = charts_of(answers[i])
+    let from = j.count("from")
+    let frames: Vec<J> = []
+    let size: u64 = 0
+    // Follow whichever function is being changed.
+    let func: u64 = 0
+    for k in 0..charts.len() {
+        let p = charts[k].1.clone()
+        let fresh: Vec<u64> = []
+        if k > 0 {
+            let old = charts[k - 1].1.clone()
+            if p.funcs.len() > 1 { for n in 0..p.funcs.len() { if n >= old.funcs.len() || picture(p.funcs[n], "", lang) != picture(old.funcs[n], "", lang) { func = n; break } } }
+            if func >= p.funcs.len() { func = 0 }
+            if k >= from && func < old.funcs.len() { fresh = fresh_in(p.funcs[func], old.funcs[func], lang) }
+        }
+        if k < from { continue }
+        if size > 1500000 { break }
+        let svg = picture(p.funcs[func], "", lang, fresh)
+        size += svg.len()
+        let m: Vec<(str, J)> = [("at", jn(charts[k].0)), ("clock", jt(clock_text(charts[k].0 / 1000 * 1000))), ("svg", jt(svg))]
+        if p.funcs.len() > 1 { m.push(("func", jt(p.funcs[func].name))) }
+        for s in chart_of(p.funcs[func], lang).spots { if !fresh.is_empty() && s.id == fresh[0] { m.push(("y", jn(std.num.max(s.y, 0.0).to_u64()))) } }
+        frames.push(.Map(m))
+    }
+    let all: J = .Map([("all", jn(charts.len())), ("frames", .List(frames)), ("beats", if from == 0 { each_beat(beats_from(answers[i].text("beats")), lang) } else { .List([]) })])
+    all.show()
+}

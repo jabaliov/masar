@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- Teachers can watch a student's chart being built, step by step, like a video: play, pause, drag, or go at 2x and 4x. Each change is ringed
+- Only exams with a teacher's code keep this, and only the code opens it. It works for exams taken in 0.7.0 or later
+
 ## 0.6.0
 
 - A page for teachers: open the result files your students sent, and see how each answer came about: https://jabaliov.github.io/masar/teacher.html

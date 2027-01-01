@@ -35,8 +35,8 @@ priv fn put_text(mut out: str, x: f32, y: f32, size: f32, bold: bool, ink: ui.Co
     out.push("<text x=\"$x\" y=\"$y\" font-family=\"$font\" font-size=\"$size\"${if bold { " font-weight=\"600\"" } else { "" }} text-anchor=\"middle\" fill=\"${hex(ink)}\">${escaped(text)}</text>\n")
 }
 
-/// One function's chart on white, in the colours of the light window.
-pub fn picture(f: Func, title: str, lang: Speech) -> str {
+/// One function's chart on white, in the colours of the light window. Shapes in `fresh` are ringed.
+pub fn picture(f: Func, title: str, lang: Speech, fresh: Vec<u64> = []) -> str {
     let l = Look.of(false)
     let c = chart_of(f, lang)
     let top: f32 = if title.is_empty() { 0.0 } else { 36.0 }
@@ -64,6 +64,7 @@ pub fn picture(f: Func, title: str, lang: Speech) -> str {
             put_text(mut out, cx, s.y + s.h / 2.0 + 4.5, 13.0, true, l.text, s.text)
             continue
         }
+        if fresh.contains(s.id) { out.push("<rect x=\"${s.x - 6.0}\" y=\"${s.y - 6.0}\" width=\"${s.w + 12.0}\" height=\"${s.h + 12.0}\" rx=\"11\" fill=\"none\" stroke=\"${hex(l.accent)}\" stroke-width=\"3\"/>\n") }
         let ink = l.ink(s.kind)
         let paint = "fill=\"${hex(l.fill(s.kind))}\" stroke=\"${hex(ink)}\" stroke-width=\"1.5\""
         if s.kind == .Declare || s.kind == .Assign || s.kind == .Call || s.kind == .Comment || s.kind == .Break {

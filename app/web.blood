@@ -51,6 +51,7 @@ priv fn Desk.act(mut d: Desk, m: Msg) -> J {
 pub fn Desk.answer(mut d: Desk, line: str) -> str {
     let j = read_json(line) catch { _ => J.Null }
     if j.text("do") == "marks" { return teacher_page(j) }
+    if j.text("do") == "film" { return film_page(j) }
     let cmds = ui.Cmds.new<Msg>()
     if j.count("now") > 0 { d.app.clock(j.count("now"), mut cmds) }
     let focus = ""

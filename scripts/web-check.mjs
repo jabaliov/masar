@@ -47,6 +47,8 @@ const locked = r.keep.find((k) => k.to === "result").text, files = [{ name: "a.m
 assert(!/"record": "7V|beats/.test(locked), "the record is locked");
 const marks = (code) => send({ do: "marks", lang: "en", code, files }).students[0];
 assert.equal(marks("pear-tree-77").state, "shut");
+const film = (from) => send({ do: "film", lang: "en", code: "apple-tree-7", text: locked, answer: 0, from });
+assert.equal(film(0).all, film(0).frames.length, "a short film comes in one piece");
 const before = performance.now(), opened = marks("apple-tree-7");
 assert.equal(opened.state, "open");
 assert.equal(opened.answers.length, 2);

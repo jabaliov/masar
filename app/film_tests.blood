@@ -1,0 +1,59 @@
+namespace masar
+
+test "frames rebuild every chart, in any script" {
+    let texts = ["", "abc", "abXc", "سلام", "سلم", "سلامات", "aaaa", "aaa", "é", "è", ""]
+    let m = Film {}
+    for i in 0..texts.len() { m.shoot(texts[i], i * 1000, false) }
+    let now = ""
+    for i in 0..m.frames.len() { now = m.frames[i].after(now) ?? "?"; assert now == texts[i + 1] }
+    assert m.frames.len() == texts.len() - 1
+    assert Shot { at: 0, head: 9, tail: 0, mid: "" }.after("abc") is .None
+    assert Shot { at: 0, head: 1, tail: 0, mid: "" }.after("é") is .None
+    assert Shot { at: 0, head: 2, tail: 2, mid: "" }.after("abc") is .None
+}
+
+test "fast typing is one frame, and a long film stops" {
+    let m = Film {}
+    m.shoot("x", 0, false)
+    for i in 1..=6 { m.shoot("x${std.text.join(["a" for _ in 0..i], "")}", 1000 + i * 200, true) }
+    assert m.frames.len() == 3 && m.now == "xaaaaaa"
+    let now = ""
+    for f in m.frames { now = f.after(now) ?? "?" }
+    assert now == m.now
+    for i in 0..2000 { m.shoot("$i", 10000 + i * 1000, false) }
+    assert m.frames.len() == MOST_FRAMES
+}
+
+fn filmed(code: str) -> str {
+    let a = sit("exam")
+    a.who = "Sara"
+    if std.mem.replace(mut a.sit, .None) is .Some(s) { let s2 = s.clone(); if !code.is_empty() { s2.pack.lock = lock_for(code, "x") }; a.sit = .Some(s2) }
+    let cmds = ui.Cmds.new<Msg>()
+    for k in [Kind.Declare, Kind.Output, Kind.Comment] { a.clock(a.now + 3000, mut cmds); tap(mut a, .Pick(.Place(Gap {}))); tap(mut a, .Add(k)) }
+    a.clock(a.now + 3000, mut cmds)
+    tap(mut a, .Undo)
+    a.finish(mut cmds)
+    for p in a.outbox { if p.to == .Result { return p.text.clone() } }
+    ""
+}
+
+fn replay(file: str, code: str, from: u64 = 0) -> J {
+    let ask: J = .Map([("do", jt("film")), ("lang", jt("en")), ("code", jt(code)), ("text", jt(file)), ("answer", jn(0)), ("from", jn(from))])
+    read_json(film_page(ask)) catch { _ => J.Null }
+}
+
+test "a chart plays back as it was built" {
+    let file = filmed("apple-tree-7")
+    let j = replay(file, "apple-tree-7")
+    let f = j.list("frames")
+    assert j.count("all") == 5 && f.len() == 5 && j.list("beats").len() == 4
+    assert !f[0].text("svg").contains("Declare") && f[1].text("svg").contains("Declare") && f[3].text("svg").contains("rx=\"11\"")
+    assert f[4].count("at") > f[1].count("at")
+    assert replay(file, "apple-tree-7", 3).list("frames").len() == 2
+    assert replay(file, "pear-tree-77").count("all") == 0 && replay("{", "x").count("all") == 0
+}
+
+test "nothing is filmed when no code can open it" {
+    let d = read_result(filmed(""))?.detail ?? .Null
+    assert d.list("answers").len() > 0 && d.list("answers")[0].list("film").is_empty()
+}
