@@ -1,0 +1,78 @@
+namespace masar
+
+/// One finished exam by Sara, with a teacher's code when `code` isn't empty.
+fn sat_exam(code: str) -> str {
+    let a = sit("exam")
+    a.who = "Sara"
+    if !code.is_empty() {
+        if std.mem.replace(mut a.sit, .None) is .Some(s) { let s2 = s.clone(); s2.pack.lock = lock_for(code, "x"); a.sit = .Some(s2) }
+    }
+    let cmds = ui.Cmds.new<Msg>()
+    a.clock(a.now + 5000, mut cmds)
+    a.program = doubled(a)
+    a.clip = sketch("out 1\nout 2").funcs[0].body.clone()
+    tap(mut a, .Paste)
+    tap(mut a, .Away(true))
+    a.clock(a.now + 45000, mut cmds)
+    tap(mut a, .Away(false))
+    a.finish(mut cmds)
+    for p in a.outbox { if p.to == .Result { return p.text.clone() } }
+    ""
+}
+
+fn shown(file: str, code: str) -> J {
+    let ask: J = .Map([("do", jt("marks")), ("lang", jt("en")), ("code", jt(code)), ("files", .List([.Map([("name", jt("a.masar")), ("text", jt(file))])]))])
+    read_json(teacher_page(ask)) catch { _ => J.Null }
+}
+
+test "only the teacher's code opens a record" {
+    let file = sat_exam("apple-tree-7")
+    for hidden in ["beats", "active", "apple"] { assert !file.contains(hidden) }
+    assert untuck(read_json(file)?.text("record")) is .None
+    let j = shown(file, "apple-tree-8")
+    assert j.list("students")[0].text("state") == "shut" && j.yes("wrong") && !j.show().contains("another chart")
+    assert shown(file, "").list("students")[0].text("state") == "shut"
+    let s = shown(file, " apple-tree-7 ").list("students")[0].clone()
+    assert s.text("state") == "open" && s.text("student") == "Sara" && s.yes("intact") && s.yes("flag")
+    let x = s.list("answers")[0].clone()
+    assert x.text("title") == "Double" && x.show().contains("2 shapes from another chart") && x.show().contains("45 sec")
+    assert x.list("charts").len() == 1 && x.list("log").len() == 2
+}
+
+test "a record with no code isn't shown, and says so" {
+    let j = shown(sat_exam(""), "anything")
+    let s = j.list("students")[0].clone()
+    assert s.text("state") == "none" && s.list("answers").is_empty() && !j.show().contains("another chart")
+}
+
+test "marks changed by hand are noticed" {
+    let file = sat_exam("apple-tree-7")
+    let other = file.replace("\"good\": 1", "\"good\": 2")
+    assert other != file
+    assert !shown(other, "apple-tree-7").list("students")[0].yes("intact")
+}
+
+test "the page survives files that aren't results" {
+    for bad in ["", "{", "[]", "{\"kind\":\"chart\"}", "{\"kind\":\"result\",\"lock\":\"1.a.b\",\"record\":\"zz\"}", "{\"kind\":\"result\"}"] { assert shown(bad, "abcdefgh") is .Map(_) }
+    assert beats_from("x 5 a1 12a 7q2 99999999999999999999a1").len() == 1
+}
+
+test "steady work isn't worth asking about" {
+    let calm: J = .Map([("type", jt("build")), ("ok", .Bool(true)), ("beats", jt("1000a1 2000e1 3000a1 4000e1 5000g1 6000d1 7000t8 9000o4"))])
+    assert worth_asking(calm, .English).is_empty()
+    let odd: J = .Map([("type", jt("build")), ("ok", .Bool(true)), ("own", .Bool(false)), ("beats", jt("1000x6 2000t40 3000o90"))])
+    assert worth_asking(odd, .Arabic).len() == 4
+}
+
+test "a set keeps its code when it's saved, shared and replaced" {
+    let a = sit("exam")
+    a.library[2].mine = true
+    a.library[2].lock = lock_for("apple-tree-7", "x")
+    let p = a.library[2].clone()
+    let back = doc_from(pack_file(p, true))?
+    if back is .Packs { list, .. } { assert list[0].lock == p.lock } else { assert false }
+    let bare = p.clone()
+    bare.lock = ""
+    assert a.accept(bare) && a.library[2].lock == p.lock
+    assert !lock_ok("1.ab.cd") && lock_ok(p.lock) && lock_for("apple-tree-7", "y") != p.lock
+}

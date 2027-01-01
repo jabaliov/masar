@@ -38,4 +38,17 @@ button("Submit");
 assert(flat(r.sheet).some((x) => /1 of 2/.test(x.text || "")), "one right answer of two");
 const kept = r.keep.find((k) => k.to === "result");
 assert(kept && JSON.parse(kept.text).record, "the result is kept");
+
+// The teacher's code: chosen in the editor, and needed to read a student's record.
+button("Close"); button("Exercises"); button("Check"); button("Edit");
+say({ do: "type", i: field("Teacher’s code"), text: "apple-tree-7" }); button("Save");
+button("Start"); button("Submit"); button("Submit");
+const locked = r.keep.find((k) => k.to === "result").text, files = [{ name: "a.masar", text: locked }];
+assert(!/"record": "7V|beats/.test(locked), "the record is locked");
+const marks = (code) => send({ do: "marks", lang: "en", code, files }).students[0];
+assert.equal(marks("pear-tree-77").state, "shut");
+const before = performance.now(), opened = marks("apple-tree-7");
+assert.equal(opened.state, "open");
+assert.equal(opened.answers.length, 2);
+console.log(`The code opens a record in ${Math.round(performance.now() - before)} ms.`);
 console.log("The browser build works.");

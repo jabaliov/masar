@@ -8,7 +8,7 @@ pub struct Beat { at: u64, what: Mark, n: u64 }
 @derive(Copy, Eq, Show)
 pub enum Mark { Add, Type, Insert, Delete, Paste, Foreign, Move, Undo, Redo, Run, Step, Check, Hint, Stuck, Away }
 
-priv fn Mark.letter(m: Mark) -> str {
+pub fn Mark.letter(m: Mark) -> str {
     match m {
         .Add => "a", .Type => "e", .Insert => "t", .Delete => "d", .Paste => "p", .Foreign => "x", .Move => "m", .Undo => "u", .Redo => "r"
         .Run => "g", .Step => "s", .Check => "k", .Hint => "h", .Stuck => "q", .Away => "o"
@@ -381,7 +381,7 @@ priv fn flag(b: bool) -> J { .Bool(b) }
 priv fn Work.record(w: Work) -> J {
     let beats = std.text.join(["${b.at}${b.what.letter()}${b.n}" for b in w.beats], " ")
     let m: Vec<(str, J)> = [
-        ("key", jt(w.quest.key)), ("type", jt(w.quest.ask.word())), ("ok", flag(w.ok)), ("tries", jn(w.tries)), ("hints", jn(w.hints)), ("stuck", jn(w.stuck))
+        ("key", jt(w.quest.key)), ("title", both_to(w.quest.title)), ("task", both_to(w.quest.task)), ("type", jt(w.quest.ask.word())), ("ok", flag(w.ok)), ("done", flag(w.done)), ("tries", jn(w.tries)), ("hints", jn(w.hints)), ("stuck", jn(w.stuck))
         ("active", jn(w.active)), ("idle", jn(w.idle)), ("first", jn(w.first)), ("beats", jt(beats)), ("source", origin_to(w.quest.origin))
     ]
     if !w.said.is_empty() { m.push(("said", jt(w.said))) }
@@ -399,24 +399,35 @@ pub fn result_file(s: Sitting, who: str) -> str {
         ("extra", jn(s.extra)), ("start", jn(s.start_no)), ("good", jn(good)), ("all", jn(s.works.len())), ("source", origin_to(s.pack.origin))
         ("answers", .List([w.record() for w in s.works]))
     ])
-    let text = tuck(record.show())
+    let text = if s.pack.lock.is_empty() { tuck(record.show()) } else { lock_up(record.show(), s.pack.lock) }
     let out: J = .Map([
         ("masar", jn(FORMAT)), ("kind", jt("result")), ("set", jt(s.pack.key)), ("title", both_to(s.pack.title)), ("student", jt(who)), ("good", jn(good)), ("all", jn(s.works.len()))
-        ("ended", jn(s.ended)), ("record", jt(text)), ("seal", jt(seal_of("$who|$good|${s.works.len()}|${s.ended}|$text")))
+        ("ended", jn(s.ended)), ("lock", jt(s.pack.lock)), ("record", jt(text)), ("seal", jt(seal_of("$who|$good|${s.works.len()}|${s.ended}|$text")))
     ])
     out.show()
 }
 
-/// What a teacher's page will read back. `intact` is false when the file was changed by hand.
-pub struct Record { student: str, set: str, good: u64, all: u64, intact: bool, detail: J }
+/// What the teacher's page reads back. `intact` is false when the file was changed by hand.
+pub struct Record { student: str, set: str, title: (str, str), good: u64, all: u64, ended: u64, intact: bool, locked: bool = false, detail: Option<J> = .None }
 
-pub fn read_result(text: str) -> Record fails { Flaw } {
+/// `key` opens the record of a set that has a teacher's code; without the right one, `detail` stays empty.
+pub fn read_result(text: str, ring: Vec<(str, [u8; 32])> = []) -> Record fails { Flaw } {
     let j = read_json(text)?
     if j.text("kind") != "result" { fail flaw("", "هذا ليس ملف نتيجة.", "This isn’t a result file.") }
     let record = j.text("record")
-    let .Some(inner) = untuck(record) else { fail flaw("record", "سجل النتيجة تالف.", "The result’s record is damaged.") }
     let seal = seal_of("${j.text("student")}|${j.count("good")}|${j.count("all")}|${j.count("ended")}|$record")
-    Record { student: j.text("student"), set: j.text("set"), good: j.count("good"), all: j.count("all"), intact: seal == j.text("seal"), detail: read_json(inner)? }
+    let r = Record { student: j.text("student"), set: j.text("set"), title: both_from(j, "title"), good: j.count("good"), all: j.count("all"), ended: j.count("ended"), intact: seal == j.text("seal") }
+    let lock = j.text("lock")
+    if lock.is_empty() {
+        let .Some(inner) = untuck(record) else { fail flaw("record", "سجل النتيجة تالف.", "The result’s record is damaged.") }
+        r.detail = .Some(read_json(inner)?)
+    } else {
+        r.locked = true
+        for one in ring { if one.0 == lock { if unlock(record, lock, one.1) is .Some(inner) { r.detail = .Some(read_json(inner)?) } } }
+    }
+    // The marks outside must be the ones kept inside.
+    if r.detail is .Some(d) { if d.count("good") != r.good || d.count("all") != r.all || d.text("student") != r.student || d.count("ended") != r.ended { r.intact = false } }
+    r
 }
 
 pub fn progress_to(list: Vec<Attempt>) -> str {

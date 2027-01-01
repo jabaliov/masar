@@ -18,7 +18,7 @@ createServer(async (q, s) => {
   if (q.url === "/desk") {
     let body = "";
     for await (const part of q) body += part;
-    if (JSON.parse(body).do === "restore") fresh();
+    if (JSON.parse(body).do === "restore" || !desk) fresh();
     const line = await new Promise((done) => { waiting.push(done); desk.stdin.write(body + "\n"); });
     return s.end(line);
   }

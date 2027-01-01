@@ -112,6 +112,7 @@ From the area of a rectangle to prime numbers. The hints get clearer one at a ti
 - **Practice** has hints and no clock. **Exams** can have a time limit, move to the next question by themselves, and show the result at the end
 - **Write your own** in Masar: open **Exercises**, then **New Set**. Masar runs your answer against your tests before it accepts a question
 - **Fewer shared answers:** numbers, the order of questions and the planted bug can change from student to student
+- **See how they got there:** give the exam a teacher's code, then open the results on the [teacher's page](https://jabaliov.github.io/masar/teacher.html). It suggests what to ask a student about. It never proves cheating
 - **No server:** send a set to your students as a `.masar` file, and they send their result back the same way
 
 ### Works with your AI app
@@ -170,7 +171,7 @@ masar --export samples/sort.fprg sort.pdf
 ## Good to know
 
 - **It's an early version.** If something looks wrong, [tell me](https://github.com/jabaliov/masar/issues).
-- **Privacy:** Masar has no accounts, ads or tracking. Your charts, answers and progress stay on your device, in the browser too. An AI app sees them only if you connect it or paste them there. With each exercise and exam, Masar keeps a record of how the answers were reached, for the teacher. It leaves your device only when you send your result. The only time the Mac app connects to the internet is to ask GitHub for the latest version number when it opens, and to download an update when you click for one. You can turn the automatic check off in **About**.
+- **Privacy:** Masar has no accounts, ads or tracking. Your charts, answers and progress stay on your device, in the browser too. An AI app sees them only if you connect it or paste them there. With each exercise and exam, Masar keeps a record of how the answers were reached, for the teacher. In an exam with a teacher's code, that record is encrypted and opens only with the code. It leaves your device only when you send your result. The teacher's page reads files on the teacher's own device and uploads nothing. The only time the Mac app connects to the internet is to ask GitHub for the latest version number when it opens, and to download an update when you click for one. You can turn the automatic check off in **About**.
 - **Exams run on the student's own device.** That suits classes and homework. It isn't protected enough for an exam that decides something important.
 - **Flowgorithm files:** all ten example charts published on flowgorithm.org open and run in Masar. I haven't yet tested opening Masar's files in Flowgorithm itself, so reports are welcome.
 

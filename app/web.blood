@@ -50,6 +50,7 @@ priv fn Desk.act(mut d: Desk, m: Msg) -> J {
 /// Carries out one message and says what the page should show.
 pub fn Desk.answer(mut d: Desk, line: str) -> str {
     let j = read_json(line) catch { _ => J.Null }
+    if j.text("do") == "marks" { return teacher_page(j) }
     let cmds = ui.Cmds.new<Msg>()
     if j.count("now") > 0 { d.app.clock(j.count("now"), mut cmds) }
     let focus = ""
@@ -147,7 +148,7 @@ priv fn Desk.serve(mut d: Desk, mut out: Vec<(str, J)>, mut cmds: ui.Cmds<Msg>) 
                 out.push(("print", .List([jt(picture(d.app.program.funcs[i], if i == 0 { d.app.program.title } else { "" }, d.app.lang)) for i in 0..d.app.program.funcs.len()])))
                 return
             }
-            .Visit(p) => { out.push(("visit", jt(match p { .Home => "https://github.com/jabaliov/masar", .Issues => "https://github.com/jabaliov/masar/issues", .Releases => "https://github.com/jabaliov/masar/releases/latest", .Flowgorithm => "http://www.flowgorithm.org", .Blood => "https://blood-lang.org", .Maker => "https://github.com/jabaliov" }))); return }
+            .Visit(p) => { out.push(("visit", jt(match p { .Home => "https://github.com/jabaliov/masar", .Issues => "https://github.com/jabaliov/masar/issues", .Releases => "https://github.com/jabaliov/masar/releases/latest", .Flowgorithm => "http://www.flowgorithm.org", .Blood => "https://blood-lang.org", .Maker => "https://github.com/jabaliov", .Teacher => "teacher.html" }))); return }
             _ => return
         }
     }

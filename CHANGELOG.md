@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- A page for teachers: open the result files your students sent, and see how each answer came about: https://jabaliov.github.io/masar/teacher.html
+- Give an exam a teacher's code, and only that code opens the students' records. Students see their marks, not the record
+- Results now carry the questions, so the page can show them without the exam file
+
 ## 0.5.0
 
 - Masar runs in your browser too, on any computer, tablet or phone: https://jabaliov.github.io/masar/

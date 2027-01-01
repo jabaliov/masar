@@ -179,7 +179,8 @@ test "a result keeps how the answer was made, out of sight, and notices changes"
     for hidden in ["beats", "pasted", "active", "tries"] { assert !text.contains(hidden) }
     let r = read_result(text)?
     assert r.intact && r.student == "Sara" && r.all == 2
-    let w = r.detail.list("answers")[0].clone()
+    let .Some(inside) = r.detail else { fail flaw("", "", "") }
+    let w = inside.list("answers")[0].clone()
     let beats = w.text("beats")
     assert beats.contains("5000a1") && beats.contains("t19") && beats.contains("x2") && beats.contains("o9")
     assert w.count("first") == 5000 && w.get("source") is .Some(_)

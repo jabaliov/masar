@@ -2,13 +2,13 @@
 namespace masar
 
 /// Must match `package.blood` and `mac/Info.plist`; the build checks it.
-pub const VERSION: str = "0.5.0"
+pub const VERSION: str = "0.6.0"
 
 /// Pages the app can open in the browser. The numbers are shared with `mac/bridge.m`.
 @derive(Copy, Eq, Show)
-pub enum Page { Home, Issues, Releases, Flowgorithm, Blood, Maker }
+pub enum Page { Home, Issues, Releases, Flowgorithm, Blood, Maker, Teacher }
 
-pub fn Page.code(p: Page) -> i32 { match p { .Home => 0, .Issues => 1, .Releases => 2, .Flowgorithm => 3, .Blood => 4, .Maker => 5 } }
+pub fn Page.code(p: Page) -> i32 { match p { .Home => 0, .Issues => 1, .Releases => 2, .Flowgorithm => 3, .Blood => 4, .Maker => 5, .Teacher => 6 } }
 
 @derive(Copy, Eq, Show)
 pub enum News { Unknown, Checking, Newest, Found, Fetching, Ready, Offline, Refused, Fixed }

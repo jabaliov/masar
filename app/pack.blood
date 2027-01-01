@@ -69,6 +69,8 @@ pub struct Pack {
     author: str = ""
     quests: Vec<Quest> = []
     plan: str = ""
+    /// Keeps how answers were made readable only by whoever has the teacher's code. Empty when no code was chosen.
+    lock: str = ""
     /// Written on this device, so it may be edited here.
     mine: bool = false
     origin: Origin = Origin {}
@@ -234,7 +236,7 @@ pub fn pack_from(j: J, at: str = "") -> Pack fails { Flaw } {
     let p = Pack {
         key: j.text("key"), title: both_from(j, "title"), goal: both_from(j, "goal"), level: std.num.clamp(j.count("level"), 1, 10), after: j.texts("after")
         exam: j.text("mode") == "exam", seconds: j.count("seconds"), pick: j.count("pick"), shuffle: j.yes("shuffle"), follow_up: j.yes("follow_up")
-        author: j.text("author"), plan: j.text("plan"), mine: j.yes("mine"), origin: origin_from(j)
+        author: j.text("author"), plan: j.text("plan"), lock: if lock_ok(j.text("lock")) { j.text("lock") } else { "" }, mine: j.yes("mine"), origin: origin_from(j)
     }
     if !plain_key(p.key) { fail bad("${dot}key", "الاسم المميز للمجموعة يقبل حروفاً إنجليزية صغيرة وأرقاماً وشرطات فقط، مثل loops-1.", "The key may only have lowercase letters, digits and hyphens, such as loops-1.") }
     if empty(p.title) { fail bad("${dot}title", "المجموعة بلا عنوان.", "The set needs a title.") }
@@ -266,6 +268,7 @@ pub fn pack_to(p: Pack) -> J {
     if !p.author.is_empty() { m.push(("author", jt(p.author))) }
     if p.mine { m.push(("mine", .Bool(true))) }
     if !p.plan.is_empty() { m.push(("plan", jt(p.plan))) }
+    if !p.lock.is_empty() { m.push(("lock", jt(p.lock))) }
     if !p.origin.by.is_empty() { m.push(("made", jt(tuck(origin_to(p.origin).show())))) }
     m.push(("questions", .List([quest_to(q) for q in p.quests])))
     .Map(m)

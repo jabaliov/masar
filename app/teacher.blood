@@ -1,0 +1,190 @@
+/// The teacher's page: reads result files, and puts how each answer came about into words.
+/// These are reasons to ask a student about an answer. They never prove anything, and nothing here says they do.
+namespace masar
+
+priv fn tell(lang: Speech, ar: str, en: str) -> str { if lang == .Arabic { ar.clone() } else { en.clone() } }
+
+/// A length of time in words.
+pub fn span_text(ms: u64, lang: Speech) -> str {
+    let s = (ms + 500) / 1000
+    if s < 60 { return tell(lang, counted(s, "ثانية واحدة", "ثانيتان", "ثوانٍ", "ثانية"), "$s sec") }
+    if s % 60 == 0 || s >= 3600 { return tell(lang, counted(s / 60, "دقيقة واحدة", "دقيقتان", "دقائق", "دقيقة"), "${s / 60} min") }
+    tell(lang, "${s / 60} د ${s % 60} ث", "${s / 60} min ${s % 60} sec")
+}
+
+/// Reads the packed list of steps: time, letter, amount.
+pub fn beats_from(text: str) -> Vec<Beat> {
+    let out: Vec<Beat> = []
+    for one in text.split(" ") {
+        let at: u64 = 0
+        for i in 0..one.len() { if one.byte(i) >= 0x61 && one.byte(i) <= 0x7a { at = i } }
+        if at == 0 || at + 1 >= one.len() { continue }
+        let when = std.num.parse_u64(one[0..at]) catch { _ => continue }
+        let n = std.num.parse_u64(one[at + 1..]) catch { _ => continue }
+        for m in MARKS { if m.letter() == one[at..at + 1] { out.push(Beat { at: when, what: m, n }) } }
+    }
+    out
+}
+
+const MARKS: [Mark; 15] = [.Add, .Type, .Insert, .Delete, .Paste, .Foreign, .Move, .Undo, .Redo, .Run, .Step, .Check, .Hint, .Stuck, .Away]
+
+priv fn shapes(n: u64) -> str { counted(n, "شكلاً واحداً", "شكلين", "أشكال", "شكلاً") }
+priv fn shapes_en(n: u64) -> str { if n == 1 { "1 shape" } else { "$n shapes" } }
+priv fn signs(n: u64) -> str { counted(n, "حرف واحد", "حرفين", "أحرف", "حرفاً") }
+priv fn times(n: u64) -> str { counted(n, "مرة واحدة", "مرتين", "مرات", "مرة") }
+priv fn times_en(n: u64) -> str { if n == 1 { "once" } else if n == 2 { "twice" } else { "$n times" } }
+
+/// One line of the log. `n` is the amount, and `again` how many times it happened in a row.
+priv fn Mark.line(m: Mark, n: u64, again: u64, lang: Speech) -> str {
+    let more = if again > 1 { tell(lang, " (${times(again)})", " (${times_en(again)})") } else { "" }
+    let what = match m {
+        .Add => tell(lang, "أضاف شكلاً", "Added a shape")
+        .Type => tell(lang, "كتب أو عدّل", "Typed or edited")
+        .Insert => tell(lang, "ظهر نص من ${signs(n)} دفعة واحدة", "$n characters appeared at once")
+        .Delete => tell(lang, "حذف ${shapes(n)}", "Deleted ${shapes_en(n)}")
+        .Paste => tell(lang, "لصق ${shapes(n)} من مخططه", "Pasted ${shapes_en(n)} from the same chart")
+        .Foreign => tell(lang, "لصق ${shapes(n)} من مخطط آخر", "Pasted ${shapes_en(n)} from another chart")
+        .Move => tell(lang, "نقل شكلاً", "Moved a shape")
+        .Undo => tell(lang, "تراجع", "Undid a change")
+        .Redo => tell(lang, "أعاد ما تراجع عنه", "Redid a change")
+        .Run => tell(lang, "شغّل المخطط", "Ran the chart")
+        .Step => tell(lang, "شغّل خطوة", "Ran one step")
+        .Check => tell(lang, "تحقق من الحل", "Checked the answer")
+        .Hint => tell(lang, "طلب تلميحاً", "Asked for a hint")
+        .Stuck => tell(lang, "فتح «ورطت»", "Opened “I’m Stuck”")
+        .Away => tell(lang, "غادر نافذة مسار ${span_text(n * 1000, lang)}", "Left Masar’s window for ${span_text(n * 1000, lang)}")
+    }
+    "$what$more"
+}
+
+/// Which colour a step has on the page.
+priv fn Mark.tone(m: Mark) -> str {
+    match m { .Insert | .Foreign => "burst", .Away => "away", .Run | .Step | .Check => "try", .Hint | .Stuck => "help", _ => "edit" }
+}
+
+/// What's worth asking the student about one answer. Empty for most answers.
+pub fn worth_asking(x: J, lang: Speech) -> Vec<str> {
+    let out: Vec<str> = []
+    let beats = beats_from(x.text("beats"))
+    let away: u64 = 0
+    let gone: u64 = 0
+    let burst: u64 = 0
+    let foreign: u64 = 0
+    let tried = false
+    for b in beats {
+        match b.what { .Away => { away += b.n; gone += 1 }, .Insert => burst = std.num.max(burst, b.n), .Foreign => foreign += b.n, .Run | .Step => tried = true, _ => {} }
+    }
+    if x.yes("ok") && x.get("own") is .Some(.Bool(false)) { out.push(tell(lang, "حله صحيح، لكنه لم يعرف ماذا يعرض مخططه.", "The answer is right, but they couldn’t say what their own chart shows.")) }
+    if foreign > 0 { out.push(tell(lang, "لصق ${shapes(foreign)} من مخطط آخر.", "They pasted ${shapes_en(foreign)} from another chart.")) }
+    if burst >= 20 { out.push(tell(lang, "ظهر نص من ${signs(burst)} دفعة واحدة. قد يكون لصقاً أو إملاءً صوتياً.", "$burst characters appeared at once. That can be pasting, or dictation.")) }
+    if away >= 20 { out.push(tell(lang, "غادر نافذة مسار ${times(gone)}، ومجموعها ${span_text(away * 1000, lang)}.", "They left Masar’s window ${times_en(gone)}, for ${span_text(away * 1000, lang)} in all.")) }
+    if x.yes("ok") && x.text("type") == "build" && !tried && beats.len() >= 5 && !(beats.any { b => b.what == .Delete || b.what == .Undo }) { out.push(tell(lang, "رسم حلاً صحيحاً من أول مرة، بلا تشغيل ولا حذف ولا تراجع.", "They drew a right answer first time, without running, deleting or undoing anything.")) }
+    out
+}
+
+priv fn log_rows(beats: Vec<Beat>, lang: Speech) -> J {
+    let out: Vec<J> = []
+    let i: u64 = 0
+    while i < beats.len() {
+        let b = beats[i]
+        let again: u64 = 1
+        // A burst or an absence keeps its own line; steady work is joined.
+        if b.what != .Insert && b.what != .Foreign && b.what != .Away && b.what != .Paste && b.what != .Delete {
+            while i + again < beats.len() && beats[i + again].what == b.what { again += 1 }
+        }
+        out.push(.Map([("at", jn(b.at)), ("clock", jt(clock_text(b.at / 1000 * 1000))), ("tone", jt(b.what.tone())), ("n", jn(b.n)), ("text", jt(b.what.line(b.n, again, lang)))]))
+        i += again
+    }
+    .List(out)
+}
+
+priv fn made_text(j: J, lang: Speech) -> str {
+    let o = j.get("source") ?? .Null
+    let edits = o.count("edits")
+    let after = if edits > 0 { tell(lang, "، ثم عدّله إنسان ${times(edits)}", ", then edited by a person ${times_en(edits)}") } else { "" }
+    match o.text("by") {
+        "ai" => tell(lang, "كتب السؤال ذكاء اصطناعي${if o.text("tool").is_empty() { "" } else { " (${iso(o.text("tool"))})" }}$after", "Question written by AI${if o.text("tool").is_empty() { "" } else { " (${o.text("tool")})" }}$after")
+        "pasted" => tell(lang, "السؤال ملصق من خارج مسار، غالباً من ذكاء اصطناعي$after", "Question pasted from outside Masar, most likely from AI$after")
+        "person" => tell(lang, "كتب السؤال إنسان", "Question written by a person")
+        _ => ""
+    }
+}
+
+priv fn answer_row(x: J, lang: Speech) -> J {
+    let kind = x.text("type")
+    let label = ""
+    for k in [Ask.Build, Ask.Fix, Ask.Complete, Ask.Order, Ask.Predict] { if k.word() == kind { label = k.label(lang) } }
+    let beats = beats_from(x.text("beats"))
+    let long = x.count("active") + x.count("idle")
+    for b in beats { long = std.num.max(long, b.at) }
+    let facts: Vec<J> = []
+    let fact = [(tell(lang, "عمل", "Working"), span_text(x.count("active"), lang)), (tell(lang, "بلا حركة", "No activity"), span_text(x.count("idle"), lang))]
+    for f in fact { facts.push(.List([jt(f.0), jt(f.1)])) }
+    if x.count("first") > 0 { facts.push(.List([jt(tell(lang, "قبل أول تعديل", "Before the first change")), jt(span_text(x.count("first"), lang))])) }
+    let charts: Vec<J> = []
+    if kind != "predict" {
+        if x.get("chart") is .Some(c) {
+            let p = chart_from(c, "chart") catch { _ => Program.blank() }
+            for i in 0..p.funcs.len() { charts.push(jt(picture(p.funcs[i], "", lang))) }
+        }
+    }
+    .Map([
+        ("title", jt(pick(both_from(x, "title"), lang))), ("task", jt(pick(both_from(x, "task"), lang))), ("type", jt(label)), ("ok", .Bool(x.yes("ok"))), ("done", .Bool(x.yes("done")))
+        ("said", jt(x.text("said"))), ("long", jn(long)), ("facts", .List(facts)), ("asks", .List([jt(s) for s in worth_asking(x, lang)])), ("made", jt(made_text(x, lang)))
+        ("log", log_rows(beats, lang)), ("charts", .List(charts))
+    ])
+}
+
+/// Answers the teacher's page: `files` with `name` and `text`, and the code typed so far.
+pub fn teacher_page(j: J) -> str {
+    let lang: Speech = if j.text("lang") == "ar" { .Arabic } else { .English }
+    let code = j.text("code")
+    let ring: Vec<(str, [u8; 32])> = []
+    let tried: Vec<str> = []
+    let out: Vec<J> = []
+    let refused: Vec<J> = []
+    let shut: u64 = 0
+    let seen: Vec<str> = []
+    for f in j.list("files") {
+        let text = f.text("text")
+        let outer = read_json(text) catch { _ => J.Null }
+        let lock = outer.text("lock")
+        // The code is slow to turn into a key, so each lock is tried once.
+        if !code.is_empty() && lock_ok(lock) && !tried.contains(lock) && tried.len() < 20 {
+            tried.push(lock.clone())
+            if key_for(code, lock) is .Some(k) { ring.push((lock.clone(), k)) }
+        }
+        let r = read_result(text, ring) catch { e => { refused.push(.Map([("name", jt(f.text("name"))), ("why", jt(e.show(lang)))])); continue } }
+        let mark = "${r.set}|${r.student}|${r.ended}|${outer.text("record")}"
+        if seen.contains(mark) { continue }
+        seen.push(mark)
+        let m: Vec<(str, J)> = [
+            ("student", jt(if r.student.trim().is_empty() { tell(lang, "بلا اسم", "No name") } else { r.student.trim() })), ("set", jt(pick(r.title, lang)))
+            ("good", jn(r.good)), ("all", jn(r.all)), ("ended", jn(r.ended)), ("intact", .Bool(r.intact))
+        ]
+        let asks: Vec<str> = []
+        if !r.intact { asks.push(tell(lang, "تغيّر هذا الملف بعد أن حفظه مسار.", "This file was changed after Masar saved it.")) }
+        let state = "open"
+        // Without a code, the record isn't shown: the student could open this page too.
+        if !r.locked { state = "none" } else if r.detail is .None { state = "shut"; shut += 1 }
+        if state == "open" {
+            if r.detail is .Some(d) {
+                if d.count("start") > 1 { asks.push(tell(lang, "بدأ هذا الاختبار ${times(d.count("start"))} على هذا الجهاز.", "They started this exam ${times_en(d.count("start"))} on this device.")) }
+                let rows: Vec<J> = []
+                for x in d.list("answers") {
+                    let row = answer_row(x, lang)
+                    if !row.list("asks").is_empty() { m.push(("flag", .Bool(true))) }
+                    rows.push(row)
+                }
+                m.push(("took", jt(span_text(if d.count("ended") > d.count("began") { d.count("ended") - d.count("began") } else { 0 }, lang))))
+                if d.count("extra") > 0 { m.push(("extra", jn(d.count("extra")))) }
+                m.push(("answers", .List(rows)))
+            }
+        }
+        m.push(("state", jt(state)))
+        m.push(("asks", .List([jt(s) for s in asks])))
+        out.push(.Map(m))
+    }
+    let all: J = .Map([("students", .List(out)), ("refused", .List(refused)), ("shut", jn(shut)), ("wrong", .Bool(shut > 0 && !code.is_empty()))])
+    all.show()
+}

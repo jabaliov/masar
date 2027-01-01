@@ -25,6 +25,7 @@ pub fn App.fill_in(mut a: App, e: Entry, s: str) {
         .Guess => { a.guess = s.clone(); return }
         .Wish => { a.wish = s.clone(); return }
         .Who => { a.who = s.clone(); return }
+        .SetCode => { a.touch_draft(); a.code_word = s.clone(); return }
         .Said | .Own => {
             let .Some(x) = std.mem.replace(mut a.sit, .None) else { return }
             let old: u64 = 0
@@ -93,7 +94,10 @@ priv fn App.unused_key(a: App, base: str) -> str {
 }
 
 /// Accepts a set: checks every question, then adds it, replacing an older one with the same key.
-pub fn App.accept(mut a: App, p: Pack) -> bool {
+pub fn App.accept(mut a: App, given: Pack) -> bool {
+    let p = given.clone()
+    // A new version of the teacher's own exam keeps their code.
+    for x in a.library { if x.key == p.key && x.mine && p.lock.is_empty() { p.lock = x.lock.clone() } }
     a.flaws = p.flaws()
     if !a.flaws.is_empty() { return false }
     let at = a.library.len()
@@ -180,6 +184,7 @@ pub fn App.draft_edit(mut a: App, e: Edit, mut cmds: ui.Cmds<Msg>) {
         .Discard => {
             if !sure { a.sure = true; return }
             a.draft = .None
+            a.code_word = ""
             a.touch_draft()
             a.sheet = .Exercises
             return
@@ -222,6 +227,11 @@ pub fn App.draft_edit(mut a: App, e: Edit, mut cmds: ui.Cmds<Msg>) {
             if d.name(a.lang).trim().is_empty() { a.notice = a.say("اكتب عنوان المجموعة أولاً.", "Give the set a title first."); return }
             if d.quests.is_empty() { a.notice = a.say("أضف سؤالاً واحداً على الأقل.", "Add at least one question."); return }
             for k in 0..d.quests.len() { if d.quests[k].name(a.lang).trim().is_empty() || d.quests[k].text(a.lang).trim().is_empty() { a.notice = a.say("السؤال ${k + 1} ينقصه العنوان أو المطلوب.", "Question ${k + 1} needs a title and a task."); return } }
+            let word = a.code_word.trim()
+            if d.exam && !word.is_empty() {
+                if letters(word) < 8 { a.notice = a.say("رمز المعلم قصير. اكتب 8 أحرف على الأقل.", "The teacher’s code is too short. Use at least 8 characters."); return }
+                d.lock = lock_for(word, "${d.key}|${a.now}|${a.draft_ms}")
+            }
             // The time spent is shared out between the questions a person touched.
             let touched: u64 = 0
             for q in d.quests { if q.origin.edits > 0 { touched += 1 } }
@@ -231,6 +241,7 @@ pub fn App.draft_edit(mut a: App, e: Edit, mut cmds: ui.Cmds<Msg>) {
             d.origin.reviewed = true
             if !a.accept(d) { a.checked = true; a.notice = a.say("بعض الأسئلة لا تعمل بعد. افتح السؤال لترى السبب.", "Some questions don’t work yet. Open one to see why."); return }
             a.draft = .None
+            a.code_word = ""
             a.sheet = .Set
             return
         }

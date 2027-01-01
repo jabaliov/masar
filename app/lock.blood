@@ -1,0 +1,98 @@
+/// The teacher's code: a student's device can lock a record, and only the code opens it again.
+/// The set carries a public key made from the code, so the code itself is never written to a file.
+namespace masar
+
+/// Letters as a person counts them, not bytes.
+pub fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+priv fn bytes32(v: [u8]) -> Option<[u8; 32]> {
+    if v.len != 32 { return .None }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = v[i] }
+    .Some(out)
+}
+
+priv fn unhex(s: str) -> Option<[u8; 32]> {
+    if s.len() != 64 { return .None }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..64 {
+        let c = s.byte(i)
+        let d: u8 = if c >= 0x30 && c <= 0x39 { c - 0x30 } else if c >= 0x61 && c <= 0x66 { c - 0x57 } else { return .None }
+        out[i / 2] = out[i / 2] * 16 + d
+    }
+    .Some(out)
+}
+
+priv fn lock_parts(lock: str) -> Option<(str, [u8; 32])> {
+    let bits = lock.split(".")
+    if bits.len() != 3 || bits[0] != "1" || bits[1].len() != 64 { return .None }
+    let key = unhex(bits[2])?
+    .Some((bits[1].clone(), key))
+}
+
+pub fn lock_ok(lock: str) -> bool { lock_parts(lock) is .Some(_) }
+
+priv fn secret_of(code: str, salt: str) -> [u8; 32] {
+    // Slow on purpose, so that guessing a short code takes long. Arabic digits count as the same digits.
+    let word = plain_digits(code.trim())
+    let out = std.crypto.argon2id(std.bytes.of_str(word), std.bytes.of_str(salt), 19456, 2, 1, 32) catch { _ => [] }
+    bytes32(out) ?? [0; 32]
+}
+
+/// Makes the lock a set carries. `fresh` differs each time, so equal codes don't give equal locks.
+pub fn lock_for(code: str, fresh: str) -> str {
+    let h = std.hash.Blake3.derive_key("masar lock salt 1")
+    h.update(std.bytes.of_str(fresh))
+    let salt = std.enc.hex_str(h.finish())
+    "1.$salt.${std.enc.hex_str(std.crypto.x25519_public(secret_of(code, salt)))}"
+}
+
+/// The key for a lock, or nothing when the code is wrong.
+pub fn key_for(code: str, lock: str) -> Option<[u8; 32]> {
+    let (salt, open) = lock_parts(lock)?
+    let secret = secret_of(code, salt)
+    if std.crypto.x25519_public(secret) == open { .Some(secret) } else { .None }
+}
+
+priv fn shared_key(shared: [u8; 32], once: [u8; 32], open: [u8; 32]) -> [u8; 32] {
+    let h = std.hash.Blake3.derive_key("masar record key 1")
+    h.update(shared)
+    h.update(once)
+    h.update(open)
+    h.finish()
+}
+
+/// Locks a record. The one-time key comes from the record itself, whose timings no one else knows; each record has its own, so the nonce may stay zero.
+pub fn lock_up(text: str, lock: str) -> str {
+    let .Some((_, open)) = lock_parts(lock) else { return "" }
+    let plain = std.compress.deflate.deflate(std.bytes.of_str(text))
+    let h = std.hash.Blake3.derive_key("masar record once 1")
+    h.update(open)
+    h.update(plain)
+    let hidden = h.finish()
+    let once = std.crypto.x25519_public(hidden)
+    let shared = std.crypto.x25519_shared(hidden, open) catch { _ => return "" }
+    let nonce: [u8; 12] = [0; 12]
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(once)
+    std.crypto.chacha20_poly1305_seal(shared_key(shared, once, open), nonce, once, plain, mut out) catch { _ => return "" }
+    std.enc.base64_str(out.view_of(), .Standard)
+}
+
+pub fn unlock(text: str, lock: str, secret: [u8; 32]) -> Option<str> {
+    let (_, open) = lock_parts(lock)?
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) catch { _ => return .None }
+    if raw.len() < 48 { return .None }
+    let once = bytes32(raw.view_of()[0..32])?
+    let shared = std.crypto.x25519_shared(secret, once) catch { _ => return .None }
+    let nonce: [u8; 12] = [0; 12]
+    let out = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_open(shared_key(shared, once, open), nonce, once, raw.view_of()[32..raw.len()], mut out) catch { _ => return .None }
+    let plain = std.compress.deflate.inflate_raw(out.view_of(), 20_000_000) catch { _ => return .None }
+    let s = std.text.from_utf8(plain) catch { _ => return .None }
+    .Some(s)
+}

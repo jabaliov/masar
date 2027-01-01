@@ -70,6 +70,7 @@ pub fn use_tool(name: str, args: J, client: str) -> (str, bool) needs { std.sys.
             let extra = if notes.is_empty() { "" } else { "\nWorth improving:\n${std.text.join(notes, "\n")}" }
             if name == "check_set" { return ("Every question works.$extra", false) }
             p.mine = true
+            for x in kept_sets() { if x.key == p.key && p.lock.is_empty() { p.lock = x.lock.clone() } }
             p.origin = Origin { by: "ai", tool: client.clone(), at: now }
             for i in 0..p.quests.len() { p.quests[i].origin = Origin { by: "ai", tool: client.clone(), at: now } }
             put_away(Parcel { to: .Set, name: p.key.clone(), text: pack_file(p, false) })

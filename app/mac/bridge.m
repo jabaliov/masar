@@ -223,7 +223,7 @@ void masar_popup(int32_t arabic, int32_t one, int32_t can_paste) {
 
 void masar_visit(int32_t page) {
     NSArray *pages = @[ @"https://github.com/jabaliov/masar", @"https://github.com/jabaliov/masar/issues", @"https://github.com/jabaliov/masar/releases/latest",
-                        @"http://www.flowgorithm.org", @"https://blood-lang.org", @"https://github.com/jabaliov" ];
+                        @"http://www.flowgorithm.org", @"https://blood-lang.org", @"https://github.com/jabaliov", @"https://jabaliov.github.io/masar/teacher.html" ];
     if (page >= 0 && page < (int32_t)pages.count) [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:pages[page]]];
 }
 

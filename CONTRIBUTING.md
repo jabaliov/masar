@@ -34,6 +34,7 @@ Everything here is in `app/`.
 | `sitting.blood` | Practice, exams and results |
 | `forms.blood`, `side.blood`, `draft.blood` | Panels and sheets shared by the Mac window and the browser, and the teacher's editor |
 | `prompt.blood`, `server.blood` | Working with AI: the requests to copy, and the MCP server |
+| `teacher.blood`, `lock.blood`, `../web/teacher.*` | The teacher's page, and the code that locks records |
 | `web.blood`, `../web/` | The browser version |
 | `tool.blood` | The Terminal commands |
 | `mac/` | Icon, app information, build script, and a small bridge to macOS |

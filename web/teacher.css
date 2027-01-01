@@ -1,0 +1,35 @@
+.desk { height: 100%; display: flex; flex-direction: column; }
+.desk .bar { align-items: center; } .desk .bar > div { order: 0; } .desk h1 { font-size: 15px; font-weight: 600; white-space: nowrap; }
+.desk h2 { font-size: 20px; } .desk h3 { font-size: 15px; font-weight: 600; flex: 1; } .desk h4 { font-size: 13px; font-weight: 600; }
+.empty { flex: 1; display: grid; align-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
+.empty > svg { color: var(--accent); } .empty p { max-width: 46ch; }
+.class { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
+.students { overflow: auto; padding: 16px; background: var(--panel); border-inline-end: 1px solid var(--edge); display: flex; flex-direction: column; gap: 14px; }
+.students .rows { gap: 6px; }
+.unlock { display: flex; gap: 8px; align-items: end; } .unlock .push { min-height: 34px; } .unlock .push:disabled { opacity: .5; }
+.card.on { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); } .card.on b { font-weight: 600; }
+.card .ask-dot { padding: 1px 8px; border-radius: 9px; font-size: 12px; font-weight: 600; color: var(--if); background: color-mix(in srgb, var(--if) 14%, var(--panel)); }
+.box.tip { background: color-mix(in srgb, var(--accent) 8%, var(--panel)); } .box.tip svg { color: var(--accent); margin-top: 2px; }
+.detail { overflow: auto; padding: 24px; display: flex; flex-direction: column; gap: 14px; } .detail > * { width: 100%; max-width: 780px; margin-inline: auto; flex: none; }
+.detail:focus { outline: none; }
+.score { font-size: 28px; font-weight: 600; line-height: 1.1; }
+.answer { display: grid; gap: 12px; padding: 18px; border-radius: 12px; background: var(--panel); border: 1px solid var(--edge); }
+.answer header { display: flex; gap: 10px; align-items: baseline; }
+.mark { display: flex; gap: 5px; align-items: center; align-self: center; font-size: 13px; font-weight: 600; color: var(--soft); white-space: nowrap; } .mark.yes { color: var(--green); }
+.asks { padding: 12px 14px; border-radius: 8px; background: color-mix(in srgb, var(--if) 10%, var(--panel)); } .asks ul { padding-inline-start: 18px; margin-top: 4px; display: grid; gap: 3px; }
+.answer dl { display: flex; flex-wrap: wrap; gap: 6px 28px; } .answer dt { font-size: 12.5px; color: var(--soft); } .answer dd { font-weight: 600; }
+.said { font-family: ui-monospace, Menlo, Consolas, monospace; }
+.strip { position: relative; height: 46px; direction: ltr; display: flex; justify-content: space-between; align-items: end; font-size: 11.5px; color: var(--soft); }
+.strip::before { content: ""; position: absolute; inset: 0 0 auto; height: 26px; border-radius: 6px; background: var(--back); }
+.strip i { position: absolute; top: 4px; width: 3px; height: 18px; border-radius: 2px; transform: translateX(-50%); }
+.strip i.away { top: 0; height: 26px; transform: none; border-radius: 4px; } .strip i.burst { top: 1px; height: 24px; width: 5px; }
+i.edit { background: var(--accent); } i.try { background: var(--green); } i.burst { background: var(--if); } i.help { background: var(--call); } i.away { background: color-mix(in srgb, var(--wire) 45%, transparent); }
+.legend { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--soft); } .legend li { display: flex; align-items: center; gap: 6px; } .legend i { width: 10px; height: 10px; border-radius: 3px; }
+summary { cursor: pointer; font-weight: 500; color: var(--accent); min-height: 28px; }
+.log { list-style: none; padding: 0; display: grid; max-height: 340px; overflow: auto; } .log li { display: flex; gap: 14px; padding: 4px 8px; border-radius: 5px; } .log li.burst { background: color-mix(in srgb, var(--if) 10%, var(--panel)); }
+.log time { width: 46px; flex: none; color: var(--soft); font-variant-numeric: tabular-nums; direction: ltr; text-align: end; }
+.drawn { display: grid; gap: 10px; justify-items: center; padding: 10px; } .drawn img { max-width: 100%; border-radius: 8px; border: 1px solid var(--edge); }
+@media (max-width: 760px) {
+  .class { display: block; overflow: auto; } .students { border: 0; border-bottom: 1px solid var(--edge); overflow: visible; } .detail { overflow: visible; padding: 16px; }
+  .card { min-height: 44px; } summary { min-height: 36px; }
+}

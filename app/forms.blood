@@ -36,7 +36,7 @@ pub enum Piece {
 
 /// Fields of the exercise screens.
 @derive(Copy, Eq, Show)
-pub enum Entry { Said, Own, Guess, Wish, Who, SetTitle, SetGoal, SetTime, SetPick, SetLevel, SetPlan, Title, Task, Time, Topic, Group, After, Hint(u64), In(u64), Out(u64) }
+pub enum Entry { Said, Own, Guess, Wish, Who, SetTitle, SetGoal, SetTime, SetPick, SetLevel, SetPlan, SetCode, Title, Task, Time, Topic, Group, After, Hint(u64), In(u64), Out(u64) }
 
 priv fn press(label: str, msg: Msg, weight: Weight = .Plain) -> Press { Press { label: label.clone(), weight, msg: msg.clone() } }
 
@@ -175,6 +175,7 @@ priv fn App.set_rows(a: App) -> Vec<Piece> {
             out.push(.Card { title: "${i + 1}. ${q.name(a.lang)}", text: q.ask.label(a.lang), done: a.is_solved(p, q), msg: .Ask(.Question { pack: a.shelf, at: i }) })
         }
     }
+    if p.exam && p.mine { out.push(.Wide(press(a.say("نتائج الطلاب…", "Student Results…"), .Visit(.Teacher)))) }
     if p.key != "first-steps" && p.key != "read-and-fix" {
         let row: Vec<Press> = []
         // An exam that came from someone else keeps its questions to itself.
@@ -245,6 +246,8 @@ priv fn App.draft_rows(a: App) -> Vec<Piece> {
     if d.exam {
         out.push(.Pair { a: Blank { label: a.say("الوقت كله بالدقائق، فارغ = بدون", "Total minutes, empty for none"), value: count_text(d.seconds / 60), slot: .Form(.SetTime) }, b: Blank { label: a.say("كم سؤالاً يُسحب، فارغ = الكل", "Questions to draw, empty for all"), value: count_text(d.pick), slot: .Form(.SetPick) }, msg: .Dismiss })
         out.push(.Switch { label: a.say("ترتيب عشوائي لكل طالب", "Random order for each student"), on: d.shuffle, msg: .Draft(.Shuffle) })
+        out.push(.Field(Blank { label: a.say("رمز المعلم، 8 أحرف على الأقل", "Teacher’s code, at least 8 characters"), hint: if d.lock.is_empty() { a.say("اختياري", "Optional") } else { a.say("محفوظ. اكتب رمزاً جديداً لتغييره", "Saved. Type a new one to change it") }, value: a.code_word.clone(), slot: .Form(.SetCode) }))
+        out.push(.Soft(a.say("يفتح لك سجل كل طالب في صفحة النتائج، ولا يفتحه الطالب. احفظه عندك: لا يمكن استرجاعه.", "It opens each student’s record on the results page, and students can’t. Keep it safe: it can’t be recovered.")))
     }
     out.push(.Switch { label: a.say("بعد الحل الصحيح: اسأله ماذا يعرض مخططه", "After a right answer, ask what their own chart shows"), on: d.follow_up, msg: .Draft(.FollowUp) })
     out.push(.Line)

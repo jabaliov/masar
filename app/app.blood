@@ -205,6 +205,8 @@ pub struct App {
     draft: Option<Pack> = .None
     draft_at: u64 = 0
     draft_ms: u64 = 0
+    /// The teacher's code while it's being typed. Never kept.
+    code_word: str = ""
     flaws: Vec<Flaw> = []
     checked: bool = false
     strong: Score = Score {}
